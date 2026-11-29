@@ -79,7 +79,29 @@ PATTERNS: list[StatementPattern] = [
     ),
     StatementPattern(
         name="migrate_switch_from",
-        pattern=re.compile(r"\b(?:migrate|switch)\s+(?:from\s+(?P<rejected>[A-Za-z0-9_\-\.\s]+?)\s+)?to\s+(?P<choice>[A-Za-z0-9_\-\.\s]+)", re.IGNORECASE),
+        pattern=re.compile(
+            r"\b(?:migrate|switch)\s+(?:from\s+(?P<rejected>[A-Za-z0-9_'\-\.\s]+?)\s+|the\s+[A-Za-z0-9_/\-\s]{2,30}\s+)?to\s+(?P<choice>[A-Za-z0-9_'\-\.\s]+)",
+            re.IGNORECASE,
+        ),
+        kind="commit",
+    ),
+    StatementPattern(
+        name="instead_of_choice",
+        pattern=re.compile(
+            r"\binstead of\s+(?P<rejected>[^,.;]{2,120}),\s*(?:we(?:'ll| will| can)?|i|let's|you should)?\s*"
+            r"(?:(?:keep|use|add|create|build|adopt|stick with|go with|prefer|pick|switch to)\s+[^.;]{1,120}?\band\s+)?"
+            r"(?:keep|use|add|create|build|adopt|stick with|go with|prefer|pick|switch to)\s+"
+            r"(?P<choice>[A-Za-z0-9_'\-\.\s]{2,45})",
+            re.IGNORECASE,
+        ),
+        kind="commit",
+    ),
+    StatementPattern(
+        name="x_instead_of_y",
+        pattern=re.compile(
+            r"\b(?:we(?:'ll| will| can)?\s+(?:use|keep|add|adopt|stick with|prefer)|prefer|keep|stick with|use)\s+(?P<choice>[A-Za-z0-9_'\-\.\s]{2,45})\s+(?:instead of|rather than|over)\s+(?P<rejected>[A-Za-z0-9_'\-\.\s]{2,45})",
+            re.IGNORECASE,
+        ),
         kind="commit",
     ),
     StatementPattern(
@@ -90,14 +112,22 @@ PATTERNS: list[StatementPattern] = [
     StatementPattern(
         name="explicit_commit",
         pattern=re.compile(
-            r"\b(?:let's use|lets use|we'll use|we will use|we decided on|we decided to use|we chose|we selected|opted for|going with|go with)\s+"
-            r"(?P<choice>[A-Za-z0-9_\-\.\s]{2,40})",
+            r"\b(?:let's use|lets use|we'll use|we will use|we decided on|we decided to use|we chose|we selected|opted for|going with|go with|settled on|standardize on)\s+"
+            r"(?P<choice>[A-Za-z0-9_'\-\.\s]{2,45})",
             re.IGNORECASE,
         ),
         kind="commit",
     ),
 
     # Preferences
+    StatementPattern(
+        name="starting_with_or_prefer",
+        pattern=re.compile(
+            r"\b(?:starting with|stick with|stayed on|stay on)\s+(?:a|an|the\s+)?(?P<choice>[A-Za-z0-9_'\-\.\s]{2,40})(?:\s+(?:because|since|gives us|instead of|over)\b|$|[.,;(])",
+            re.IGNORECASE,
+        ),
+        kind="recommendation",
+    ),
     StatementPattern(
         name="feel_like_best",
         pattern=re.compile(
@@ -162,10 +192,21 @@ PATTERNS: list[StatementPattern] = [
     ),
     StatementPattern(
         name="bare_use_recommendation",
-        pattern=re.compile(r"^(?:use|adopt)\s+(?P<choice>[A-Za-z0-9_\-\.\s]{2,40})", re.IGNORECASE),
+        pattern=re.compile(r"^(?:use|adopt)\s+(?P<choice>[A-Za-z0-9_'\-\.\s]{2,45})", re.IGNORECASE),
         kind="recommendation",
         speakers=("assistant",),
         needs_choice_question=True,
+    ),
+    StatementPattern(
+        name="use_with_explicit_rationale",
+        pattern=re.compile(
+            r"^(?:use|pick|choose|prefer)\s+(?P<choice>[A-Za-z0-9_'\-\.\s]{2,45})"
+            r"(?=\s*(?:\([^)]*(?:compatible|avoid|avoids|because|since|ipv4|pooling|instead|over)[^)]*\)|"
+            r"\b(?:because|since|avoids?|prevents?|to avoid|to ensure|instead of|rather than|over)\b))",
+            re.IGNORECASE,
+        ),
+        kind="recommendation",
+        speakers=("assistant",),
     ),
 ]
 

@@ -100,3 +100,54 @@ def test_github_login_returns_503_when_unconfigured():
     with patch.object(settings, "github_client_id", ""):
         res = client.get("/auth/github/login")
     assert res.status_code == 503
+
+
+def test_new_user_gets_campuscart_demo_project_seeded_once():
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from app.db.base import Base
+    from app.models.entities import CodeChange, GitCommit, Project, ProjectMember
+    from app.services.auth_service import register_user_with_password, upsert_oauth_user
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+
+    with Session() as db:
+        u1 = register_user_with_password(db, name="Alice", email="alice@example.com", password="password123")
+        u2 = upsert_oauth_user(
+            db,
+            provider="github",
+            provider_user_id="gh-42",
+            email="bob@example.com",
+            name="Bob",
+            provider_username="bobdev",
+        )
+        # Second OAuth login should reuse the existing user without duplicating CampusCart
+        upsert_oauth_user(
+            db,
+            provider="github",
+            provider_user_id="gh-42",
+            email="bob@example.com",
+            name="Bob",
+            provider_username="bobdev",
+        )
+        for u in (u1, u2):
+            projs = list(
+                db.scalars(
+                    select(Project)
+                    .join(ProjectMember, ProjectMember.project_id == Project.project_id)
+                    .where(ProjectMember.user_id == u.user_id)
+                ).all()
+            )
+            assert [p.project_name for p in projs] == ["CampusCart (Test)"]
+            commits = list(db.scalars(select(GitCommit).where(GitCommit.project_id == projs[0].project_id)).all())
+            changes = list(db.scalars(select(CodeChange).where(CodeChange.project_id == projs[0].project_id)).all())
+            assert len(commits) == 4
+            assert len(changes) == 5
+            assert all(ch.decision_id is None and ch.origin == "human" for ch in changes)

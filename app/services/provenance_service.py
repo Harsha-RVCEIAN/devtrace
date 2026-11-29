@@ -41,73 +41,35 @@ def get_code_change(db: Session, change_id: UUID) -> CodeChange | None:
     return db.get(CodeChange, change_id)
 
 
-def get_code_change_provenance(
-    db: Session,
-    change_id: UUID,
-) -> CodeChangeProvenanceResponse | None:
-    """
-    Construct the full provenance graph for a single code change.
+def _build_provenance_response(
+    change: CodeChange,
+    commits_by_id: dict[UUID, GitCommit],
+    interactions_by_id: dict[UUID, AIInteraction],
+    decisions_by_id: dict[UUID, Decision],
+    alts_by_decision: dict[UUID, list[Alternative]],
+    ev_by_decision: dict[UUID, list[Evidence]],
+) -> CodeChangeProvenanceResponse:
+    commit = commits_by_id.get(change.commit_id) if change.commit_id else None
+    interaction = interactions_by_id.get(change.interaction_id) if change.interaction_id else None
+    decision = decisions_by_id.get(change.decision_id) if change.decision_id else None
 
-    Performs multi-table lookups to fetch:
-      - The associated GitCommit (if committed)
-      - The associated AIInteraction (if AI-assisted)
-      - The associated Decision with its Alternatives and Evidence (if recorded)
-
-    Missing links remain explicitly None.
-    """
-    change = db.get(CodeChange, change_id)
-    if change is None:
-        return None
-
-    # 1. Fetch Commit if linked
-    commit_summary = None
-    if change.commit_id is not None:
-        commit = db.get(GitCommit, change.commit_id)
-        if commit is not None:
-            commit_summary = CommitSummary.model_validate(commit)
-
-    # 2. Fetch AI Interaction if linked
-    interaction_summary = None
-    if change.interaction_id is not None:
-        interaction = db.get(AIInteraction, change.interaction_id)
-        if interaction is not None:
-            interaction_summary = InteractionSummary.model_validate(interaction)
-
-    # 3. Fetch Decision with Alternatives and Evidence if linked
     decision_summary = None
-    if change.decision_id is not None:
-        decision = db.get(Decision, change.decision_id)
-        if decision is not None:
-            # Query child alternatives
-            alts = list(
-                db.scalars(
-                    select(Alternative)
-                    .where(Alternative.decision_id == decision.decision_id)
-                    .order_by(Alternative.alternative_id.asc())
-                ).all()
-            )
-            # Query child evidence
-            evidences = list(
-                db.scalars(
-                    select(Evidence)
-                    .where(Evidence.decision_id == decision.decision_id)
-                    .order_by(Evidence.captured_at.asc())
-                ).all()
-            )
-
-            decision_summary = DecisionSummary(
-                decision_id=decision.decision_id,
-                title=decision.title,
-                description=decision.description,
-                decision_type=decision.decision_type,
-                status=decision.status,
-                reason_text=decision.reason_text,
-                reason_source_type=decision.reason_source_type,
-                reason_confidence=decision.reason_confidence,
-                decided_at=decision.decided_at,
-                alternatives=[AlternativeSummary.model_validate(a) for a in alts],
-                evidence=[EvidenceSummary.model_validate(e) for e in evidences],
-            )
+    if decision is not None:
+        alts = alts_by_decision.get(decision.decision_id, [])
+        evidences = ev_by_decision.get(decision.decision_id, [])
+        decision_summary = DecisionSummary(
+            decision_id=decision.decision_id,
+            title=decision.title,
+            description=decision.description,
+            decision_type=decision.decision_type,
+            status=decision.status,
+            reason_text=decision.reason_text,
+            reason_source_type=decision.reason_source_type,
+            reason_confidence=decision.reason_confidence,
+            decided_at=decision.decided_at,
+            alternatives=[AlternativeSummary.model_validate(a) for a in alts],
+            evidence=[EvidenceSummary.model_validate(e) for e in evidences],
+        )
 
     return CodeChangeProvenanceResponse(
         change_id=change.change_id,
@@ -121,10 +83,97 @@ def get_code_change_provenance(
         line_start=change.line_start,
         line_end=change.line_end,
         changed_at=change.changed_at,
-        commit=commit_summary,
-        interaction=interaction_summary,
+        commit=CommitSummary.model_validate(commit) if commit is not None else None,
+        interaction=InteractionSummary.model_validate(interaction) if interaction is not None else None,
         decision=decision_summary,
     )
+
+
+def get_code_changes_provenance_bulk(
+    db: Session,
+    changes: list[CodeChange],
+) -> list[CodeChangeProvenanceResponse]:
+    """
+    Construct full provenance graphs for a list of CodeChange rows using at most
+    5 bulk IN(...) queries instead of N+1 per-change queries.
+    """
+    if not changes:
+        return []
+
+    commit_ids = {c.commit_id for c in changes if c.commit_id is not None}
+    interaction_ids = {c.interaction_id for c in changes if c.interaction_id is not None}
+    decision_ids = {c.decision_id for c in changes if c.decision_id is not None}
+
+    commits_by_id: dict[UUID, GitCommit] = (
+        {
+            row.commit_id: row
+            for row in db.scalars(select(GitCommit).where(GitCommit.commit_id.in_(commit_ids))).all()
+        }
+        if commit_ids
+        else {}
+    )
+    interactions_by_id: dict[UUID, AIInteraction] = (
+        {
+            row.interaction_id: row
+            for row in db.scalars(
+                select(AIInteraction).where(AIInteraction.interaction_id.in_(interaction_ids))
+            ).all()
+        }
+        if interaction_ids
+        else {}
+    )
+    decisions_by_id: dict[UUID, Decision] = (
+        {
+            row.decision_id: row
+            for row in db.scalars(select(Decision).where(Decision.decision_id.in_(decision_ids))).all()
+        }
+        if decision_ids
+        else {}
+    )
+
+    alts_by_decision: dict[UUID, list[Alternative]] = {}
+    ev_by_decision: dict[UUID, list[Evidence]] = {}
+    if decision_ids:
+        for alt in db.scalars(
+            select(Alternative)
+            .where(Alternative.decision_id.in_(decision_ids))
+            .order_by(Alternative.alternative_id.asc())
+        ).all():
+            alts_by_decision.setdefault(alt.decision_id, []).append(alt)
+
+        for ev in db.scalars(
+            select(Evidence)
+            .where(Evidence.decision_id.in_(decision_ids))
+            .order_by(Evidence.captured_at.asc())
+        ).all():
+            ev_by_decision.setdefault(ev.decision_id, []).append(ev)
+
+    return [
+        _build_provenance_response(
+            ch,
+            commits_by_id,
+            interactions_by_id,
+            decisions_by_id,
+            alts_by_decision,
+            ev_by_decision,
+        )
+        for ch in changes
+    ]
+
+
+def get_code_change_provenance(
+    db: Session,
+    change_id: UUID,
+) -> CodeChangeProvenanceResponse | None:
+    """
+    Construct the full provenance graph for a single code change.
+
+    Missing links remain explicitly None.
+    """
+    change = db.get(CodeChange, change_id)
+    if change is None:
+        return None
+    return get_code_changes_provenance_bulk(db, [change])[0]
 
 
 def update_code_change_provenance(

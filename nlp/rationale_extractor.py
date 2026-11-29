@@ -41,7 +41,15 @@ class RationaleResult:
 
 # Words that introduce a reason inside the decision sentence itself.
 INLINE_CAUSAL = re.compile(
-    r"\b(?:because|since|so that|in order to|due to|given that|to ensure|to avoid|to achieve)\b|(?<=[:–—])\s*",
+    r"\b(?:because|since|so that|in order to|due to|given that|to ensure|to avoid|to achieve|"
+    r"avoids?|prevents?|gives us|compatible with|works over)\b",
+    re.IGNORECASE,
+)
+
+# Colon or dash introducing a rationale clause (skipping conversational filler or commands)
+INLINE_COLON_DASH = re.compile(r"[:–—]\s+(.+)$")
+NON_RATIONALE_TAIL = re.compile(
+    r"^(?:go ahead|let me know|click|open|copy|run|see below|here is|feat\(|fix\()",
     re.IGNORECASE,
 )
 
@@ -55,7 +63,7 @@ FILLER_SENTENCES = re.compile(
 # Sentences that state a causal justification.
 JUSTIFICATION_LEAD = re.compile(
     r"^(?:(?:because|since|so that|due to|in order to|to ensure|to avoid)\b|"
-    r"(?:it|this|they)\s+(?:has|have|provides|provide|offers|offer|keeps|keep|gives|give|is|are|allows|allow)\b|"
+    r"(?:it|this|they)\s+(?:has|have|provides|provide|offers|offer|keeps|keep|gives|give|is|are|allows|allow|avoids?|prevents?|works?)\b|"
     r"(?:we|i)\s+(?:need|want|must|should|require)\b)",
     re.IGNORECASE,
 )
@@ -79,6 +87,12 @@ def find_rationale(
 
     # 1. Check for inline causal connective in the decision sentence itself
     m = INLINE_CAUSAL.search(dec_text)
+    if not m:
+        cm = INLINE_COLON_DASH.search(dec_text)
+        if cm:
+            tail = cm.group(1).strip()
+            if len(tail.split()) >= 2 and not NON_RATIONALE_TAIL.match(tail) and not tail.endswith(":"):
+                m = cm
     if m:
         is_hedged = bool(HEDGED_WORDS.search(dec_text))
         st: ReasonSourceType = "INFERRED" if is_hedged else "EXPLICIT"

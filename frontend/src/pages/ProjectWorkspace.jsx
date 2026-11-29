@@ -116,7 +116,9 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
         if (cancelled) return;
         setSyncStatus("done");
         setSyncMsg(`Synced ${res.synced_commits} new (${res.skipped_commits} skipped)`);
-        await refreshProjectData(() => cancelled);
+        if (res.synced_commits > 0) {
+          await refreshProjectData(() => cancelled);
+        }
       })
       .catch((err) => {
         if (!cancelled) {
@@ -138,7 +140,9 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
       const res = await syncGitHubProject(project.project_id, 20);
       setSyncStatus("done");
       setSyncMsg(`Synced ${res.synced_commits} new (${res.skipped_commits} skipped)`);
-      await refreshProjectData();
+      if (res.synced_commits > 0) {
+        await refreshProjectData();
+      }
     } catch (err) {
       setSyncStatus("error");
       setSyncMsg(err.message || "Sync failed.");

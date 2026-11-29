@@ -35,6 +35,7 @@ from app.schemas.code_change import (
 from app.services.provenance_service import (
     get_code_change,
     get_code_change_provenance,
+    get_code_changes_provenance_bulk,
     list_project_code_changes,
     update_code_change_provenance,
 )
@@ -181,9 +182,4 @@ def get_project_code_changes(
         offset=offset,
     )
 
-    results = []
-    for c in changes:
-        prov = get_code_change_provenance(db, c.change_id)
-        if prov is not None:
-            results.append(prov)
-    return results
+    return get_code_changes_provenance_bulk(db, changes)

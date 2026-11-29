@@ -1,77 +1,6 @@
 import React, { useState } from "react";
-import { Upload, Sparkles, X, FileText, Zap } from "lucide-react";
+import { Upload, Sparkles, X, FileText } from "lucide-react";
 import { ingestTranscriptBatch } from "../../api/client";
-
-const TEST_CONVERSATIONS = [
-  {
-    tool_name: "ChatGPT",
-    model_name: "gpt-4o",
-    turns: [
-      {
-        prompt:
-          "For CampusCart auth in app/auth/session_store.py, should we stick with JWT in localStorage or switch to Redis server sessions or cookie-based signed tokens?",
-        response:
-          "JWT in localStorage is vulnerable to XSS and hard to revoke on logout. Redis server sessions with HttpOnly cookies let you invalidate sessions immediately.",
-      },
-      {
-        prompt:
-          "Yeah true, let's drop JWT and use Redis server sessions instead because users must be logged out immediately when they revoke a device.",
-        response:
-          "Makes sense. Storing sessions in Redis with an HttpOnly cookie handles immediate revocation cleanly.",
-      },
-    ],
-  },
-  {
-    tool_name: "Claude",
-    model_name: "claude-3.5-sonnet",
-    turns: [
-      {
-        prompt:
-          "We are starting the schema in app/db/order_models.py. Should we use MongoDB or PostgreSQL or DynamoDB?",
-        response:
-          "PostgreSQL gives you ACID transactions and foreign keys that prevent orphan orders.",
-      },
-      {
-        prompt:
-          "Agreed, let's go with PostgreSQL rather than MongoDB since we need strong ACID transactions and foreign key constraints.",
-        response: "Great choice for relational order integrity.",
-      },
-    ],
-  },
-  {
-    tool_name: "Cursor",
-    model_name: "claude-3.5-sonnet",
-    turns: [
-      {
-        prompt:
-          "GET /listings in app/api/listings.py is slowing down past page 50. Should we keep OFFSET pagination or move to cursor-based pagination?",
-        response:
-          "OFFSET scans all preceding rows on deep pages and can duplicate items.",
-      },
-      {
-        prompt:
-          "Okay, let's use cursor-based pagination instead of OFFSET pagination because deep pages are scanning too many rows.",
-        response: "Cursor pagination keyed on (created_at, listing_id) keeps latency constant.",
-      },
-    ],
-  },
-  {
-    tool_name: "ChatGPT",
-    model_name: "gpt-4o-mini",
-    turns: [
-      {
-        prompt:
-          "Wait why is uvicorn throwing Address already in use on port 8000 when I start the server?",
-        response:
-          "Another process is already bound to port 8000. Start uvicorn with --port 8001.",
-      },
-      {
-        prompt: "Oh nice, killed the old process and updated the typo in README.md.",
-        response: "Glad that fixed it!",
-      },
-    ],
-  },
-];
 
 export function ImportChatsModal({ projectId, onClose, onIngested }) {
   const [rawText, setRawText] = useState("");
@@ -142,7 +71,7 @@ export function ImportChatsModal({ projectId, onClose, onIngested }) {
           <div>
             <h2 style={{ fontSize: "16px", fontWeight: 700 }}>Import AI Conversations</h2>
             <p style={{ fontSize: "12px", color: "var(--text-secondary)", marginTop: "2px" }}>
-              Upload a full ChatGPT export (<code>conversations.json</code>), JSON array, or Markdown transcript—decisions are auto-extracted and linked to matching repository files.
+              Upload an Antigravity <code>transcript.jsonl</code>, ChatGPT <code>conversations.json</code>, JSON array, or Markdown transcript—decisions are auto-extracted and linked to matching repository files.
             </p>
           </div>
           <button
@@ -152,49 +81,6 @@ export function ImportChatsModal({ projectId, onClose, onIngested }) {
             style={{ background: "transparent", border: "none", color: "var(--text-muted)", cursor: "pointer" }}
           >
             <X size={18} />
-          </button>
-        </div>
-
-        {/* One-click batch import for testing */}
-        <div
-          style={{
-            padding: "12px",
-            borderRadius: "6px",
-            background: "rgba(99,102,241,0.08)",
-            border: "1px solid rgba(99,102,241,0.28)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: "10px",
-            flexWrap: "wrap",
-          }}
-        >
-          <div style={{ fontSize: "12px" }}>
-            <div style={{ fontWeight: 600, color: "var(--text-main)" }}>Testing on CampusCart?</div>
-            <div style={{ color: "var(--text-secondary)" }}>
-              Batch-import all 4 realistic test chats (Auth, DB, Pagination, + Debugging noise) at once.
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => runBatch({ conversations: TEST_CONVERSATIONS })}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              padding: "7px 12px",
-              borderRadius: "5px",
-              border: "none",
-              background: "var(--color-primary)",
-              color: "#fff",
-              fontSize: "12px",
-              fontWeight: 600,
-              cursor: loading ? "wait" : "pointer",
-            }}
-          >
-            <Zap size={13} />
-            {loading ? "Importing..." : "Auto-Import Test Chats"}
           </button>
         </div>
 
@@ -215,8 +101,8 @@ export function ImportChatsModal({ projectId, onClose, onIngested }) {
             }}
           >
             <Upload size={14} />
-            Choose .json / .md / .txt
-            <input type="file" accept=".json,.md,.txt,.log" onChange={handleFileChange} style={{ display: "none" }} />
+            Choose .jsonl / .json / .md / .txt
+            <input type="file" accept=".json,.jsonl,.md,.txt,.log" onChange={handleFileChange} style={{ display: "none" }} />
           </label>
           {fileName && (
             <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#10b981" }}>
@@ -238,7 +124,7 @@ export function ImportChatsModal({ projectId, onClose, onIngested }) {
               style={{ padding: "6px 8px", borderRadius: "4px", border: "1px solid var(--border-subtle)", background: "var(--bg-app)", color: "var(--text-main)", fontSize: "12px" }}
             >
               <option value="rules">Rules</option>
-              <option value="llm">Ollama LLM</option>
+              <option value="llm">LLM (Groq / Ollama)</option>
               <option value="auto">Auto</option>
             </select>
           </div>

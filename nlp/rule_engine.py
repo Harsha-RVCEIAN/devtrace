@@ -32,7 +32,7 @@ from nlp.models import (
     Sentence,
 )
 from nlp.rationale_extractor import find_rationale
-from nlp.text_utils import display_name, same_option, tokens
+from nlp.text_utils import clean_option_phrase, display_name, same_option, tokens
 
 
 # Domain keyword weights for decision type classification
@@ -146,7 +146,9 @@ class RuleEngine:
                                 evidence=Evidence.from_sentence(matched_draft.decision_sentence, "alternative"),
                             )
                         )
-                    matched_draft.chosen_option = stmt.choice
+                        matched_draft.chosen_option = stmt.choice
+                    elif len(stmt.choice.split()) >= len(old_choice.split()):
+                        matched_draft.chosen_option = stmt.choice
                     matched_draft.decision_sentence = stmt.sentence
                     matched_draft.authority = stmt.authority
                     matched_draft.confidence = max(matched_draft.confidence, stmt.confidence)
@@ -203,6 +205,9 @@ class RuleEngine:
         candidates: list[CandidateDecision] = []
 
         for draft in drafts:
+            if clean_option_phrase(draft.chosen_option) is None:
+                continue
+
             # Add selected option to alternatives list
             draft.alternatives[draft.chosen_option.lower()] = Alternative(
                 description=display_name(draft.chosen_option),
@@ -219,6 +224,25 @@ class RuleEngine:
                         if fallback_rat.source_type != "UNKNOWN":
                             rationale_res = fallback_rat
                             break
+
+            # Issue-Position-Argument (IPA) discourse gate:
+            # Drop assistant-only utterances unless they have explicit rationale
+            # or explicit alternative trade-offs. Even with authority==2 (assistant
+            # "switch to / replace with"), require either developer participation
+            # or a non-UNKNOWN rationale so incidental AI prose is rejected.
+            has_developer = any(s.speaker == "developer" for s in draft.decision_sentences)
+            non_selected_alts = [
+                a for a in draft.alternatives.values() if a.selection_status != "selected"
+            ]
+            if (
+                not has_developer
+                and rationale_res.source_type != "EXPLICIT"
+                and (draft.authority < 2 or rationale_res.source_type == "UNKNOWN")
+                and not non_selected_alts
+            ):
+                continue
+            if not has_developer and rationale_res.source_type == "UNKNOWN":
+                continue
 
             # Find nearest developer question before decision for context evidence
             context_sentence = self._find_nearest_context_question(draft.decision_sentence, sentences)

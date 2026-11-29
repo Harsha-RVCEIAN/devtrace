@@ -37,6 +37,8 @@ def _run_git_command(args: list[str], repo_path: str = ".") -> str:
             ["git", "-C", repo_path] + args,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
         )
         return result.stdout.strip()

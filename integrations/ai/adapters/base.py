@@ -5,7 +5,7 @@ Shared data structures and interface for AI chat transcript adapters.
 """
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -16,6 +16,7 @@ class ParsedConversation:
     model_name: str | None
     turns: list[tuple[str, str]]
     external_session_ref: str | None = None
+    turn_files: dict[int, list[str]] = field(default_factory=dict)
 
 
 class BaseTranscriptAdapter(ABC):

@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.security import encrypt_oauth_token, hash_password, verify_password
 from app.models.entities import OAuthAccount, User
+from app.services.demo_seed_service import safe_seed_demo_for_new_user
 
 
 class EmailAlreadyExistsError(Exception):
@@ -42,6 +43,7 @@ def register_user_with_password(
     db.add(user)
     db.commit()
     db.refresh(user)
+    safe_seed_demo_for_new_user(db, user.user_id)
     return user
 
 
@@ -112,6 +114,7 @@ def upsert_oauth_user(
 
     normalized_email = _normalize_email(email)
     user = db.scalar(select(User).where(User.email == normalized_email))
+    is_new_user = user is None
     if user is None:
         user = User(
             name=name.strip() or normalized_email.split("@")[0],
@@ -136,6 +139,8 @@ def upsert_oauth_user(
     db.add(new_oauth)
     db.commit()
     db.refresh(user)
+    if is_new_user:
+        safe_seed_demo_for_new_user(db, user.user_id)
     return user
 
 
