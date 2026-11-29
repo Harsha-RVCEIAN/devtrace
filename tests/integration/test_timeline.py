@@ -112,3 +112,123 @@ def test_project_timeline_rejects_non_members(db_session):
     app.dependency_overrides.clear()
 
     assert response.status_code == 404
+
+
+def test_project_timeline_undated_decisions_are_deterministic_and_unfabricated(db_session):
+    """
+    Undated decisions (decided_at=None) must NOT receive a fabricated current timestamp.
+    They must have timestamp=None, timestamp_is_known=False, appear after dated events,
+    and maintain identical deterministic order across repeated calls.
+    """
+    user, project = create_user_and_project(db_session)
+
+    t1 = datetime(2026, 7, 10, 10, 0, tzinfo=timezone.utc)
+    t2 = datetime(2026, 7, 11, 10, 0, tzinfo=timezone.utc)
+
+    commit = GitCommit(
+        project_id=project.project_id,
+        user_id=user.user_id,
+        commit_hash="b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5",
+        message="feat: dated commit",
+        commit_time=t1,
+    )
+    interaction = AIInteraction(
+        project_id=project.project_id,
+        user_id=user.user_id,
+        tool_name="Cursor",
+        prompt="Prompt",
+        response="Response",
+        created_at=t2,
+    )
+    undated_a = Decision(
+        project_id=project.project_id,
+        title="Undated Proposal A",
+        description="Awaiting approval",
+        decision_type="architecture",
+        status="proposed",
+        decided_at=None,
+    )
+    undated_b = Decision(
+        project_id=project.project_id,
+        title="Undated Proposal B",
+        description="Also awaiting approval",
+        decision_type="database",
+        status="proposed",
+        decided_at=None,
+    )
+    db_session.add_all([commit, interaction, undated_a, undated_b])
+    db_session.commit()
+
+    app.dependency_overrides[get_db] = lambda: db_session
+    client = TestClient(app)
+    try:
+        r1 = client.get(f"/projects/{project.project_id}/timeline", headers={"X-User-ID": str(user.user_id)})
+        r2 = client.get(f"/projects/{project.project_id}/timeline", headers={"X-User-ID": str(user.user_id)})
+    finally:
+        app.dependency_overrides.clear()
+
+    assert r1.status_code == 200 and r2.status_code == 200
+    events1 = r1.json()
+    events2 = r2.json()
+    assert events1 == events2
+    assert len(events1) == 4
+
+    # Dated events first (t2 interaction, then t1 commit)
+    assert events1[0]["event_type"] == "interaction"
+    assert events1[0]["timestamp_is_known"] is True
+    assert events1[1]["event_type"] == "commit"
+    assert events1[1]["timestamp_is_known"] is True
+
+    # Undated decisions last, with timestamp=None and deterministic UUID ordering
+    assert events1[2]["event_type"] == "decision"
+    assert events1[2]["timestamp"] is None
+    assert events1[2]["timestamp_is_known"] is False
+    assert events1[3]["event_type"] == "decision"
+    assert events1[3]["timestamp"] is None
+    assert events1[3]["timestamp_is_known"] is False
+    assert events1[2]["event_id"] < events1[3]["event_id"]
+
+
+def test_project_timeline_equal_timestamps_use_stable_secondary_order(db_session):
+    """Events sharing an identical timestamp must sort deterministically by (event_type, event_id)."""
+    user, project = create_user_and_project(db_session)
+    t_same = datetime(2026, 7, 15, 12, 0, tzinfo=timezone.utc)
+
+    interaction = AIInteraction(
+        project_id=project.project_id,
+        user_id=user.user_id,
+        tool_name="Cursor",
+        prompt="Same timestamp prompt",
+        response="Same timestamp response",
+        created_at=t_same,
+    )
+    decision = Decision(
+        project_id=project.project_id,
+        title="Same Timestamp Decision",
+        description="Recorded at exact same second",
+        decision_type="architecture",
+        status="active",
+        decided_at=t_same,
+    )
+    commit = GitCommit(
+        project_id=project.project_id,
+        user_id=user.user_id,
+        commit_hash="c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6",
+        message="feat: same timestamp commit",
+        commit_time=t_same,
+    )
+    db_session.add_all([interaction, decision, commit])
+    db_session.commit()
+
+    app.dependency_overrides[get_db] = lambda: db_session
+    client = TestClient(app)
+    try:
+        r1 = client.get(f"/projects/{project.project_id}/timeline", headers={"X-User-ID": str(user.user_id)})
+        r2 = client.get(f"/projects/{project.project_id}/timeline", headers={"X-User-ID": str(user.user_id)})
+    finally:
+        app.dependency_overrides.clear()
+
+    assert r1.status_code == 200
+    events = r1.json()
+    assert events == r2.json()
+    assert [e["event_type"] for e in events] == ["commit", "decision", "interaction"]

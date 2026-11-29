@@ -184,6 +184,65 @@ class Settings(BaseSettings):
         validation_alias="GOOGLE_CLIENT_SECRET",
     )
 
+    # Password recovery & SMTP email delivery settings
+    smtp_host: str = Field(
+        default="",
+        validation_alias="SMTP_HOST",
+    )
+    smtp_port: int = Field(
+        default=587,
+        ge=1,
+        le=65535,
+        validation_alias="SMTP_PORT",
+    )
+    smtp_username: str = Field(
+        default="",
+        validation_alias="SMTP_USERNAME",
+    )
+    smtp_password: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias="SMTP_PASSWORD",
+    )
+    smtp_from_email: str = Field(
+        default="",
+        validation_alias="SMTP_FROM_EMAIL",
+    )
+    smtp_use_tls: bool = Field(
+        default=True,
+        validation_alias="SMTP_USE_TLS",
+    )
+    smtp_use_ssl: bool = Field(
+        default=False,
+        validation_alias="SMTP_USE_SSL",
+    )
+    smtp_timeout_seconds: int = Field(
+        default=10,
+        ge=1,
+        le=60,
+        validation_alias="SMTP_TIMEOUT_SECONDS",
+    )
+    password_reset_token_expire_minutes: int = Field(
+        default=30,
+        ge=5,
+        le=1440,
+        validation_alias="PASSWORD_RESET_TOKEN_EXPIRE_MINUTES",
+    )
+    password_reset_rate_limit_window_seconds: int = Field(
+        default=900,
+        ge=10,
+        validation_alias="PASSWORD_RESET_RATE_LIMIT_WINDOW_SECONDS",
+    )
+    password_reset_rate_limit_email_max: int = Field(
+        default=3,
+        ge=1,
+        validation_alias="PASSWORD_RESET_RATE_LIMIT_EMAIL_MAX",
+    )
+    password_reset_rate_limit_ip_max: int = Field(
+        default=10,
+        ge=1,
+        validation_alias="PASSWORD_RESET_RATE_LIMIT_IP_MAX",
+    )
+
     # Configure how Pydantic Settings reads configuration:
     # - env_file: load values from the absolute .env path defined above.
     # - env_file_encoding: read the file as UTF-8.

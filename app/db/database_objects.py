@@ -54,6 +54,7 @@ get_project_provenance_summary = PGFunction(
             ai_inferred_changes bigint,
             human_changes bigint,
             missing_provenance bigint,
+            completely_unlinked bigint,
             uncommitted_changes bigint
         )
         LANGUAGE sql
@@ -67,6 +68,10 @@ get_project_provenance_summary = PGFunction(
                 COUNT(*) FILTER (
                     WHERE interaction_id IS NULL
                        OR decision_id IS NULL
+                ),
+                COUNT(*) FILTER (
+                    WHERE interaction_id IS NULL
+                      AND decision_id IS NULL
                 ),
                 COUNT(*) FILTER (WHERE commit_id IS NULL)
             FROM code_change

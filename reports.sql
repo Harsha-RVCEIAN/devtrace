@@ -212,7 +212,8 @@ WHERE cc.origin = 'ai_exact'
   AND NOT EXISTS (
       SELECT 1
       FROM code_change human_edit
-      WHERE human_edit.file_path = cc.file_path
+      WHERE human_edit.project_id = cc.project_id
+        AND human_edit.file_path = cc.file_path
         AND human_edit.origin = 'human'
         AND human_edit.changed_at > cc.changed_at
   )

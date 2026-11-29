@@ -161,15 +161,22 @@ def get_project_code_changes(
     current_user: CurrentUser,
     missing_provenance_only: Annotated[
         bool,
-        Query(description="Filter to changes missing interaction or decision links"),
+        Query(
+            description=(
+                "Filter to completely unlinked changes "
+                "(both interaction_id IS NULL and decision_id IS NULL)"
+            )
+        ),
     ] = False,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[CodeChangeProvenanceResponse]:
     """
-    List code changes in a project, optionally filtered to unattributed changes.
+    List code changes in a project, optionally filtered to completely unlinked changes.
 
-    When missing_provenance_only=true, queries changes missing interaction or decision links.
+    When missing_provenance_only=true, returns changes where BOTH interaction_id
+    and decision_id are NULL (matching the changes_missing_provenance view and
+    partial index idx_code_change_missing_provenance).
     """
     _require_project_membership(db, project_id, current_user.user_id)
 

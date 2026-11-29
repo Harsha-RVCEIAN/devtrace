@@ -5,6 +5,7 @@ import {
   getGoogleLoginUrl,
   loginWithEmail,
   registerWithEmail,
+  startOAuthLogin,
 } from "../api/client";
 
 function GoogleIcon() {
@@ -18,14 +19,33 @@ function GoogleIcon() {
   );
 }
 
-export function Login({ onAuthSuccess, onOpenNlpOffline }) {
+export function Login({ onAuthSuccess, onOpenNlpOffline, onForgotPassword }) {
   const [showEmailForm, setShowEmailForm] = useState(false);
   const [isRegister, setIsRegister] = useState(false);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
+  const [oauthLoading, setOauthLoading] = useState(null);
+  const [oauthError, setOauthError] = useState(null);
   const [error, setError] = useState(null);
+
+  const handleOAuthClick = async (e, provider) => {
+    e.preventDefault();
+    setOauthError(null);
+    setOauthLoading(provider);
+    try {
+      await startOAuthLogin(provider);
+    } catch (err) {
+      if (err && typeof err.status === "number") {
+        setOauthError(err.message);
+      } else {
+        setOauthError("Unable to reach the authentication server. Please try again.");
+      }
+    } finally {
+      setOauthLoading(null);
+    }
+  };
 
   const handleEmailSubmit = async (e) => {
     e.preventDefault();
@@ -92,6 +112,8 @@ export function Login({ onAuthSuccess, onOpenNlpOffline }) {
         {/* Primary: Continue with GitHub */}
         <a
           href={getGitHubLoginUrl()}
+          onClick={(e) => handleOAuthClick(e, "github")}
+          aria-disabled={oauthLoading !== null}
           style={{
             display: "flex",
             alignItems: "center",
@@ -106,15 +128,18 @@ export function Login({ onAuthSuccess, onOpenNlpOffline }) {
             fontSize: "14px",
             textDecoration: "none",
             marginBottom: "10px",
+            opacity: oauthLoading === "github" ? 0.7 : 1,
           }}
         >
           <Github size={18} />
-          Continue with GitHub
+          {oauthLoading === "github" ? "Connecting to GitHub..." : "Continue with GitHub"}
         </a>
 
         {/* Secondary: Continue with Google */}
         <a
           href={getGoogleLoginUrl()}
+          onClick={(e) => handleOAuthClick(e, "google")}
+          aria-disabled={oauthLoading !== null}
           style={{
             display: "flex",
             alignItems: "center",
@@ -129,11 +154,30 @@ export function Login({ onAuthSuccess, onOpenNlpOffline }) {
             fontWeight: 500,
             fontSize: "14px",
             textDecoration: "none",
+            opacity: oauthLoading === "google" ? 0.7 : 1,
           }}
         >
           <GoogleIcon />
-          Continue with Google
+          {oauthLoading === "google" ? "Connecting to Google..." : "Continue with Google"}
         </a>
+
+        {oauthError && (
+          <div
+            role="alert"
+            style={{
+              marginTop: "10px",
+              padding: "9px 11px",
+              borderRadius: "6px",
+              background: "rgba(239, 68, 68, 0.1)",
+              border: "1px solid rgba(239, 68, 68, 0.25)",
+              color: "var(--color-danger)",
+              fontSize: "12px",
+              lineHeight: 1.4,
+            }}
+          >
+            {oauthError}
+          </div>
+        )}
 
         {/* Divider */}
         <div
@@ -153,27 +197,45 @@ export function Login({ onAuthSuccess, onOpenNlpOffline }) {
 
         {/* Last / unhighlighted: Email */}
         {!showEmailForm ? (
-          <button
-            type="button"
-            onClick={() => setShowEmailForm(true)}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: "8px",
-              width: "100%",
-              padding: "9px 14px",
-              borderRadius: "6px",
-              background: "transparent",
-              border: "1px solid var(--border-subtle)",
-              color: "var(--text-secondary)",
-              fontSize: "13px",
-              cursor: "pointer",
-            }}
-          >
-            <Mail size={14} />
-            Continue with Email
-          </button>
+          <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+            <button
+              type="button"
+              onClick={() => setShowEmailForm(true)}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: "8px",
+                width: "100%",
+                padding: "9px 14px",
+                borderRadius: "6px",
+                background: "transparent",
+                border: "1px solid var(--border-subtle)",
+                color: "var(--text-secondary)",
+                fontSize: "13px",
+                cursor: "pointer",
+              }}
+            >
+              <Mail size={14} />
+              Continue with Email
+            </button>
+
+            {onForgotPassword && (
+              <button
+                type="button"
+                onClick={onForgotPassword}
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  color: "var(--text-muted)",
+                  fontSize: "12px",
+                  cursor: "pointer",
+                }}
+              >
+                Forgot password?
+              </button>
+            )}
+          </div>
         ) : (
           <form onSubmit={handleEmailSubmit} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
             {isRegister && (
@@ -221,6 +283,25 @@ export function Login({ onAuthSuccess, onOpenNlpOffline }) {
                 color: "var(--text-main)",
               }}
             />
+
+            {!isRegister && onForgotPassword && (
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                <button
+                  type="button"
+                  onClick={onForgotPassword}
+                  style={{
+                    background: "transparent",
+                    border: "none",
+                    color: "var(--text-muted)",
+                    fontSize: "12px",
+                    cursor: "pointer",
+                    padding: 0,
+                  }}
+                >
+                  Forgot password?
+                </button>
+              </div>
+            )}
 
             {error && (
               <div style={{ color: "var(--color-danger)", fontSize: "12px" }}>{error}</div>

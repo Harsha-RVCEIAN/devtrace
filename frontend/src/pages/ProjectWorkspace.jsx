@@ -26,18 +26,25 @@ const MAX_PAGES = 100;
 /**
  * Fetch all pages from a limit/offset endpoint, deduplicating by `idKey`.
  * If a subsequent page fails, preserves already-loaded items and returns `partialError`.
+ * If `maxPages` is reached with a full final page, returns a partial-data warning.
  */
-async function fetchAllPages(fetchPageFn, idKey, isCancelled) {
+export async function fetchAllPages(
+  fetchPageFn,
+  idKey,
+  isCancelled,
+  { pageSize = PAGE_SIZE, maxPages = MAX_PAGES } = {}
+) {
   const seen = new Set();
   const items = [];
   let offset = 0;
+  let reachedMaxPagesWithFullPage = false;
 
-  for (let pageIndex = 0; pageIndex < MAX_PAGES; pageIndex += 1) {
+  for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
     if (isCancelled()) return { items, partialError: null };
 
     let page;
     try {
-      page = await fetchPageFn({ limit: PAGE_SIZE, offset });
+      page = await fetchPageFn({ limit: pageSize, offset });
     } catch (err) {
       if (items.length === 0) throw err;
       return {
@@ -59,8 +66,21 @@ async function fetchAllPages(fetchPageFn, idKey, isCancelled) {
       }
     }
 
-    if (page.length < PAGE_SIZE || added === 0) break;
-    offset += PAGE_SIZE;
+    if (page.length < pageSize || added === 0) break;
+
+    if (pageIndex === maxPages - 1) {
+      reachedMaxPagesWithFullPage = true;
+      break;
+    }
+
+    offset += pageSize;
+  }
+
+  if (reachedMaxPagesWithFullPage) {
+    return {
+      items,
+      partialError: `Reached maximum page limit (${maxPages} pages / ${items.length} records); additional records may exist.`,
+    };
   }
 
   return { items, partialError: null };
@@ -212,8 +232,21 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
   const [syncStatus, setSyncStatus] = useState(null);
   const [syncMsg, setSyncMsg] = useState(null);
 
-  // Prevent duplicate auto-sync calls in React StrictMode
+  // Track the project ID that completed auto-sync in this mount; only set on success
   const syncedProjectRef = useRef(null);
+  const activeProjectRef = useRef(project?.project_id || null);
+  const manualSyncAbortRef = useRef(null);
+
+  useEffect(() => {
+    activeProjectRef.current = project?.project_id || null;
+    return () => {
+      activeProjectRef.current = null;
+      if (manualSyncAbortRef.current) {
+        manualSyncAbortRef.current.abort();
+        manualSyncAbortRef.current = null;
+      }
+    };
+  }, [project?.project_id]);
 
   const hasGitHub = Boolean(currentUser?.linked_providers?.includes("github"));
   const canSync = hasGitHub && Boolean(project?.repository_url);
@@ -226,6 +259,10 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
     const isCancelled = () => cancelled;
 
     async function loadAll() {
+      setCommits([]);
+      setCodeChanges([]);
+      setDecisions([]);
+      setTimeline([]);
       setCommitsLoading(true);
       setCommitsError(null);
       setCommitsPartialError(null);
@@ -293,18 +330,25 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
 
   // Automatic GitHub synchronization on workspace open when eligible
   useEffect(() => {
-    if (!project?.project_id || !canSync) return;
-    if (syncedProjectRef.current === project.project_id) return;
-    syncedProjectRef.current = project.project_id;
+    const projectId = project?.project_id;
+    if (!projectId || !canSync) {
+      syncedProjectRef.current = null;
+      setSyncStatus(null);
+      setSyncMsg(null);
+      return;
+    }
+    if (syncedProjectRef.current === projectId) return;
 
     let cancelled = false;
+    const controller = new AbortController();
     const isCancelled = () => cancelled;
     setSyncStatus("syncing");
     setSyncMsg(null);
 
-    syncGitHubProject(project.project_id, 20)
+    syncGitHubProject(projectId, 20, { signal: controller.signal })
       .then((res) => {
         if (cancelled) return;
+        syncedProjectRef.current = projectId;
         setSyncStatus("done");
         setSyncMsg(
           `Synced ${res.synced_commits} new (${res.skipped_commits} skipped), ${res.total_changes} file change(s)`
@@ -312,16 +356,16 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
 
         Promise.allSettled([
           fetchAllPages(
-            ({ limit, offset }) => fetchCommits(project.project_id, { limit, offset }),
+            ({ limit, offset }) => fetchCommits(projectId, { limit, offset }),
             "commit_id",
             isCancelled
           ),
           fetchAllPages(
-            ({ limit, offset }) => fetchCodeChanges(project.project_id, { limit, offset }),
+            ({ limit, offset }) => fetchCodeChanges(projectId, { limit, offset }),
             "change_id",
             isCancelled
           ),
-          fetchTimeline(project.project_id, { limit: 100 }),
+          fetchTimeline(projectId, { limit: 100 }),
         ]).then(([c, ch, tl]) => {
           if (cancelled) return;
           if (c.status === "fulfilled") {
@@ -336,39 +380,51 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
         });
       })
       .catch((err) => {
-        if (cancelled) return;
+        if (cancelled || err?.name === "AbortError") return;
         setSyncStatus("error");
         setSyncMsg(err.message || "Synchronization failed.");
       });
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [project?.project_id, canSync]);
 
   const handleManualSync = async () => {
     if (!canSync || !project?.project_id) return;
+    const projectId = project.project_id;
+    if (manualSyncAbortRef.current) {
+      manualSyncAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    manualSyncAbortRef.current = controller;
+    const isStale = () => activeProjectRef.current !== projectId || controller.signal.aborted;
+
     setSyncStatus("syncing");
     setSyncMsg(null);
     try {
-      const res = await syncGitHubProject(project.project_id, 20);
+      const res = await syncGitHubProject(projectId, 20, { signal: controller.signal });
+      if (isStale()) return;
+      syncedProjectRef.current = projectId;
       setSyncStatus("done");
       setSyncMsg(
         `Synced ${res.synced_commits} new (${res.skipped_commits} skipped), ${res.total_changes} file change(s)`
       );
       const [c, ch, tl] = await Promise.allSettled([
         fetchAllPages(
-          ({ limit, offset }) => fetchCommits(project.project_id, { limit, offset }),
+          ({ limit, offset }) => fetchCommits(projectId, { limit, offset }),
           "commit_id",
-          () => false
+          isStale
         ),
         fetchAllPages(
-          ({ limit, offset }) => fetchCodeChanges(project.project_id, { limit, offset }),
+          ({ limit, offset }) => fetchCodeChanges(projectId, { limit, offset }),
           "change_id",
-          () => false
+          isStale
         ),
-        fetchTimeline(project.project_id, { limit: 100 }),
+        fetchTimeline(projectId, { limit: 100 }),
       ]);
+      if (isStale()) return;
       if (c.status === "fulfilled") {
         setCommits(c.value.items);
         setCommitsPartialError(c.value.partialError);
@@ -379,6 +435,7 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
       }
       if (tl.status === "fulfilled") setTimeline(tl.value);
     } catch (err) {
+      if (isStale() || err?.name === "AbortError") return;
       setSyncStatus("error");
       setSyncMsg(err.message || "Synchronization failed.");
     }
@@ -388,6 +445,16 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
     setDecisions((prev) =>
       prev.map((d) => (d.decision_id === updated.decision_id ? updated : d))
     );
+    const projectId = project?.project_id;
+    if (projectId) {
+      fetchTimeline(projectId, { limit: 100 })
+        .then((tl) => {
+          if (activeProjectRef.current === projectId) {
+            setTimeline(tl);
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   const handleChangeLinked = (updated) => {
@@ -426,6 +493,7 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
   ).length;
   const humanAttributed = codeChanges.filter((c) => c.origin === "human").length;
   const unlinked = codeChanges.filter((c) => !c.decision && !c.interaction).length;
+  const missingProvenance = codeChanges.filter((c) => !c.decision || !c.interaction).length;
   const proposedCount = decisions.filter((d) => d.status === "proposed").length;
 
   const partialWarning = [commitsPartialError, changesPartialError].filter(Boolean).join(" | ") || null;
@@ -435,7 +503,14 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
     { label: "Total File Changes", value: codeChanges.length },
     { label: "AI-Attributed", value: aiAttributed, sub: "ai_exact + ai_inferred" },
     { label: "Human", value: humanAttributed, sub: "origin = human" },
-    { label: "Unlinked", value: unlinked, sub: "no decision or interaction" },
+    {
+      label: "Unlinked",
+      value: unlinked,
+      sub:
+        missingProvenance > unlinked
+          ? `missing both decision & interaction (${missingProvenance} missing ≥1)`
+          : "missing both decision & interaction",
+    },
   ];
 
   return (
@@ -455,6 +530,22 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
       />
 
       <main style={{ flex: 1, padding: "24px", maxWidth: "1400px", width: "100%", margin: "0 auto", boxSizing: "border-box" }}>
+        {partialWarning && activeTab !== "overview" && (
+          <div
+            role="alert"
+            style={{
+              marginBottom: "16px",
+              padding: "8px 12px",
+              borderRadius: "6px",
+              background: "rgba(245,158,11,0.08)",
+              border: "1px solid rgba(245,158,11,0.3)",
+              color: "#f59e0b",
+              fontSize: "12px",
+            }}
+          >
+            Incomplete dataset: {partialWarning}
+          </div>
+        )}
         {activeTab === "overview" && (
           <OverviewSection
             project={project}
@@ -467,6 +558,7 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
         )}
         {activeTab === "provenance" && (
           <ProvenanceInspector
+            key={project.project_id}
             commits={commits}
             codeChanges={codeChanges}
             decisions={decisions}
@@ -479,6 +571,7 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
         )}
         {activeTab === "graph" && (
           <DecisionGraphView
+            key={project.project_id}
             decisions={decisions}
             decisionsLoading={decisionsLoading}
             decisionsError={decisionsError}
@@ -489,6 +582,7 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
         )}
         {activeTab === "review" && (
           <ReviewQueue
+            key={project.project_id}
             decisions={decisions}
             decisionsLoading={decisionsLoading}
             decisionsError={decisionsError}
