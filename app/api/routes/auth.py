@@ -15,7 +15,14 @@ from fastapi.responses import RedirectResponse
 from app.api.dependencies import CurrentUser, DatabaseSession
 from app.core.config import settings
 from app.core.security import create_session_token
-from app.schemas.auth import AuthUserResponse, LoginRequest, RegisterRequest
+from app.schemas.auth import (
+    AuthUserResponse,
+    ForgotPasswordRequest,
+    LoginRequest,
+    MessageResponse,
+    RegisterRequest,
+    ResetPasswordRequest,
+)
 from app.services.auth_service import (
     EmailAlreadyExistsError,
     authenticate_with_password,
@@ -23,11 +30,23 @@ from app.services.auth_service import (
     register_user_with_password,
     upsert_oauth_user,
 )
+from app.services.email_service import EmailDeliveryError, EmailNotConfiguredError
+from app.services.password_reset_service import (
+    ExpiredResetTokenError,
+    InvalidResetTokenError,
+    PasswordResetRateLimitError,
+    UsedResetTokenError,
+    request_password_reset,
+    reset_password_with_token,
+)
 
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 _STATE_COOKIE_NAME = "devtrace_oauth_state"
+_FORGOT_PASSWORD_GENERIC_MESSAGE = (
+    "If an account exists for this email, password reset instructions will be sent."
+)
 
 
 def _set_session_cookie(response: Response, user_id) -> None:
@@ -114,6 +133,82 @@ def logout(response: Response) -> None:
 @router.get("/me", response_model=AuthUserResponse, summary="Get the current authenticated user")
 def get_me(current_user: CurrentUser, db: DatabaseSession) -> AuthUserResponse:
     return _build_auth_user_response(db, current_user)
+
+
+@router.post(
+    "/forgot-password",
+    response_model=MessageResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Request a password reset email",
+)
+def forgot_password(
+    payload: ForgotPasswordRequest,
+    request: Request,
+    db: DatabaseSession,
+) -> MessageResponse:
+    client_ip = request.client.host if request.client else None
+    try:
+        request_password_reset(
+            db,
+            email=payload.email,
+            client_ip=client_ip,
+        )
+    except PasswordResetRateLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        ) from exc
+    except EmailNotConfiguredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except EmailDeliveryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to send password reset instructions right now. Please try again later.",
+        ) from exc
+
+    return MessageResponse(message=_FORGOT_PASSWORD_GENERIC_MESSAGE)
+
+
+@router.post(
+    "/reset-password",
+    response_model=MessageResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Reset password with a single-use recovery token",
+)
+def reset_password(
+    payload: ResetPasswordRequest,
+    response: Response,
+    db: DatabaseSession,
+) -> MessageResponse:
+    """
+    Validate a single-use recovery token and update the account's Scrypt password hash.
+
+    Clears the caller's session cookie so the browser must re-authenticate with
+    the new password. Note: DevTrace uses stateless HMAC-signed session cookies
+    without server-side session storage, so pre-existing cookies on other
+    devices remain valid until their natural expiration unless session tracking
+    is introduced.
+    """
+    try:
+        reset_password_with_token(
+            db,
+            raw_token=payload.token,
+            new_password=payload.new_password,
+        )
+    except (InvalidResetTokenError, ExpiredResetTokenError, UsedResetTokenError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    response.delete_cookie(key=settings.session_cookie_name, path="/")
+    return MessageResponse(
+        message="Your password has been reset successfully. You can now sign in with your new password."
+    )
 
 
 @router.get("/github/login", summary="Redirect to GitHub OAuth")

@@ -69,7 +69,7 @@ DevTrace is an engineering provenance system: users, OAuth accounts, projects, m
 1. Done 2026-12-06: the 15 old typing.code decisions were set to `rejected` and the chat was re-imported with Groq (21 decisions, 19/48 changes linked, 17/35 files). Imports from the UI use `auto_approve=true`, so imported decisions are `active`; MCP ones stay `proposed`.
 2. User to test MCP in Zed (new Antigravity thread → `project_status` → record a decision → commit → `sync_commits`).
 3. GitHub OAuth token is expired → GitHub sync fails until the user signs in with GitHub again. MCP `sync_commits` works without it.
-4. Merge with `origin/harsha` (see §8 for status).
+4. Done: `origin/harsha` merged locally (not pushed). Kept: password reset (backend, ForgotPassword/ResetPassword pages, email service), reports/timeline changes, their integration tests (backend suite now 94 passed, 1 skipped) and `frontend/tests/password_recovery.test.mjs`. Dropped: their `DecisionGraphView.jsx` / `ProvenanceInspector.jsx` rewrites, their old-workspace hardening in `ProjectWorkspace.jsx`, the offline NLP Studio entry on Login, and the 4 frontend tests for those components (main had already replaced that UI; user wants no inspector).
 5. Google OAuth, then deployment.
 - Groq: one key is enough (typing.code import = 3 requests, ~10–12K tokens; limits 8K TPM / 200K TPD / 1K RPD per org). Rotation not implemented.
 

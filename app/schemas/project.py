@@ -210,7 +210,14 @@ class TimelineEventResponse(BaseModel):
     event_type: Literal["interaction", "decision", "commit"] = Field(
         description="Category of the event."
     )
-    timestamp: datetime = Field(description="Timestamp when event occurred.")
+    timestamp: datetime | None = Field(
+        default=None,
+        description="Persisted event timestamp, or None when no timestamp is recorded.",
+    )
+    timestamp_is_known: bool = Field(
+        default=True,
+        description="True when timestamp reflects a persisted source timestamp; False for undated events.",
+    )
     title: str = Field(description="Summary title of the event.")
     actor_id: UUID | None = Field(default=None, description="User who triggered event.")
     details: dict[str, Any] = Field(

@@ -49,7 +49,7 @@ export function ProjectTimeline({ timeline, loading, error, maxItems = 30, maxHe
               {ev.title}
             </div>
             <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>
-              {ev.event_type} · {fmtDateTime(ev.timestamp)}
+              {ev.event_type} · {ev.timestamp ? fmtDateTime(ev.timestamp) : "Undated"}
             </div>
           </div>
         </div>

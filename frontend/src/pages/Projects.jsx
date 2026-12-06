@@ -138,23 +138,62 @@ export function Projects({ user, onOpenWorkspace }) {
                   alignItems: "center",
                   justifyContent: "space-between",
                   gap: "12px",
-                  cursor: onOpenWorkspace ? "pointer" : "default",
-                }}
-                onClick={(e) => {
-                  if (e.target.closest("button") || e.target.closest("input")) return;
-                  if (onOpenWorkspace) onOpenWorkspace(p);
                 }}
               >
-                <div>
-                  <div style={{ fontWeight: 600, fontSize: "14px" }}>{p.project_name}</div>
-                  {p.repository_url && (
-                    <div className="font-mono" style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>
-                      {p.repository_url}
-                    </div>
-                  )}
-                </div>
+                {onOpenWorkspace ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenWorkspace(p)}
+                    aria-label={`Open workspace for ${p.project_name}`}
+                    style={{
+                      background: "transparent",
+                      border: "none",
+                      padding: 0,
+                      textAlign: "left",
+                      cursor: "pointer",
+                      color: "var(--text-main)",
+                    }}
+                  >
+                    <div style={{ fontWeight: 600, fontSize: "14px" }}>{p.project_name}</div>
+                    {p.repository_url && (
+                      <div className="font-mono" style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>
+                        {p.repository_url}
+                      </div>
+                    )}
+                  </button>
+                ) : (
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: "14px" }}>{p.project_name}</div>
+                    {p.repository_url && (
+                      <div className="font-mono" style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>
+                        {p.repository_url}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                  {onOpenWorkspace && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenWorkspace(p)}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "5px",
+                        padding: "6px 12px",
+                        borderRadius: "4px",
+                        border: "1px solid var(--border-strong)",
+                        background: "var(--bg-surface-elevated)",
+                        color: "var(--text-main)",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Open Workspace
+                    </button>
+                  )}
                   <input
                     type="text"
                     placeholder="Invite email or GitHub handle"

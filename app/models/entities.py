@@ -99,6 +99,46 @@ class OAuthAccount(Base):
     )
 
 
+class PasswordResetToken(Base):
+    __tablename__ = "password_reset_token"
+
+    token_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("app_user.user_id", ondelete="RESTRICT"), nullable=False
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "length(token_hash) = 64",
+            name="ck_password_reset_token_hash_len",
+        ),
+        UniqueConstraint(
+            "token_hash",
+            name="uq_password_reset_token_hash",
+        ),
+        Index(
+            "idx_password_reset_token_user_id",
+            "user_id",
+        ),
+        Index(
+            "idx_password_reset_token_expires_at",
+            "expires_at",
+        ),
+    )
+
+
 class Project(Base):
     __tablename__ = "project"
 

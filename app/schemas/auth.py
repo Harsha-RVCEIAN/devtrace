@@ -49,3 +49,40 @@ class AuthUserResponse(BaseModel):
     created_at: datetime
     linked_providers: list[str] = Field(default_factory=list)
     github_username: str | None = None
+
+
+class ForgotPasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(..., min_length=3, max_length=320)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        return UserCreate.normalize_and_validate_email(value)
+
+
+class ResetPasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(..., min_length=1, max_length=512)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("token")
+    @classmethod
+    def normalize_token(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Invalid password reset token.")
+        return cleaned
+
+    @field_validator("new_password")
+    @classmethod
+    def validate_password_policy(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Password must not be blank or whitespace only.")
+        return value
+
+
+class MessageResponse(BaseModel):
+    message: str

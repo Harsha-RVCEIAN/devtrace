@@ -22,7 +22,14 @@ async function apiFetch(path, options = {}) {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(data.detail || `Server returned error ${res.status}`);
+    let message = `Server returned error ${res.status}`;
+    if (typeof data.detail === "string" && data.detail.trim()) {
+      message = data.detail;
+    } else if (Array.isArray(data.detail) && data.detail.length > 0) {
+      const first = data.detail[0];
+      message = (first && (first.msg || first.message)) || message;
+    }
+    const err = new Error(message);
     err.status = res.status;
     throw err;
   }
@@ -35,6 +42,28 @@ export function getGitHubLoginUrl() {
 
 export function getGoogleLoginUrl() {
   return `${API_BASE}/auth/google/login`;
+}
+
+export async function startOAuthLogin(provider) {
+  const url = provider === "google" ? getGoogleLoginUrl() : getGitHubLoginUrl();
+  const res = await fetch(url, {
+    credentials: "include",
+    redirect: "manual",
+  });
+
+  if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+    window.location.assign(url);
+    return { redirected: true };
+  }
+
+  const data = await res.json().catch(() => ({}));
+  const detail =
+    typeof data.detail === "string" && data.detail.trim()
+      ? data.detail
+      : `${provider === "google" ? "Google" : "GitHub"} OAuth is currently unavailable (status ${res.status}).`;
+  const err = new Error(detail);
+  err.status = res.status;
+  throw err;
 }
 
 export async function fetchCurrentUser() {
@@ -64,6 +93,20 @@ export async function logout() {
   return apiFetch("/auth/logout", { method: "POST" });
 }
 
+export async function requestPasswordReset(email) {
+  return apiFetch("/auth/forgot-password", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+  });
+}
+
+export async function resetPassword(token, newPassword) {
+  return apiFetch("/auth/reset-password", {
+    method: "POST",
+    body: JSON.stringify({ token, new_password: newPassword }),
+  });
+}
+
 export async function fetchProjects() {
   return apiFetch("/projects");
 }
@@ -79,10 +122,11 @@ export async function importGitHubRepo(repo, syncLimit = 20) {
   });
 }
 
-export async function syncGitHubProject(projectId, limit = 20) {
+export async function syncGitHubProject(projectId, limit = 20, options = {}) {
   return apiFetch(`/github/projects/${projectId}/sync`, {
     method: "POST",
     body: JSON.stringify({ limit }),
+    ...options,
   });
 }
 
@@ -116,8 +160,8 @@ export async function fetchCodeChanges(projectId, { missing_provenance_only = fa
   );
 }
 
-export async function fetchProvenance(changeId) {
-  return apiFetch(`/changes/${changeId}/provenance`);
+export async function fetchProvenance(changeId, options = {}) {
+  return apiFetch(`/changes/${changeId}/provenance`, options);
 }
 
 export async function linkDecisionToChange(changeId, decisionId) {

@@ -156,3 +156,64 @@ button, input, select, textarea {
   color: #34d399;
   background: rgba(16, 185, 129, 0.08);
 }
+
+/* Interactive Decision Graph & Accessible Slide-in Drawer */
+.dt-graph-node {
+  cursor: pointer;
+  outline: none;
+}
+
+.dt-graph-node:focus-visible .dt-graph-node-rect {
+  stroke: var(--color-primary);
+  stroke-width: 2.5;
+}
+
+.dt-focus-ring:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.dt-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(6, 8, 12, 0.55);
+  z-index: 200;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.dt-drawer-panel {
+  width: min(520px, 96vw);
+  height: 100vh;
+  max-height: 100dvh;
+  background: var(--bg-surface);
+  border-left: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.35);
+  animation: dt-drawer-slide-in 160ms ease-out;
+}
+
+@keyframes dt-drawer-slide-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0.85;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@media (max-width: 640px) {
+  .dt-drawer-panel {
+    width: 100vw;
+    border-left: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dt-drawer-panel {
+    animation: none;
+  }
+}
