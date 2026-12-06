@@ -20,11 +20,13 @@ export function fmtDate(dt) {
   });
 }
 
-export function statusColor(s) {
-  if (s === "active") return "#10b981";
-  if (s === "proposed") return "#f59e0b";
-  if (s === "replaced") return "#6b7280";
-  if (s === "rejected") return "#ef4444";
+// Where a decision came from: rule-based import, LLM import, or a coding agent (MCP).
+export const SOURCE_LABELS = { rules: "Rules", ai: "AI", agent: "Agent" };
+
+export function sourceColor(s) {
+  if (s === "rules") return "#3b82f6";
+  if (s === "ai") return "#8b5cf6";
+  if (s === "agent") return "#10b981";
   return "var(--text-muted)";
 }
 

@@ -3,7 +3,7 @@ Pydantic schemas for engineering decision management.
 
 Responsibilities:
     - Validate decision creation and update requests.
-    - Enforce the status and reason-source values supported by the ORM.
+    - Enforce the source and reason-source values supported by the ORM.
     - Validate confidence values.
     - Serialize Decision ORM instances into API responses.
     - Represent extracted NLP candidate proposals awaiting developer approval.
@@ -16,7 +16,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
-DecisionStatus = Literal["proposed", "active", "replaced", "rejected"]
+DecisionSource = Literal["rules", "ai", "agent"]
 ReasonSourceType = Literal["EXPLICIT", "INFERRED", "UNKNOWN"]
 
 
@@ -35,8 +35,8 @@ class DecisionCreate(BaseModel):
     description: str = Field(..., min_length=1)
     decision_type: str = Field(..., min_length=1, max_length=80)
 
-    # New decisions start as proposed unless the caller specifies otherwise.
-    status: DecisionStatus = "proposed"
+    # Where the decision came from (rule import, LLM import, or a coding agent).
+    source: DecisionSource = "agent"
 
     reason_text: str | None = None
     reason_source_type: ReasonSourceType = "UNKNOWN"
@@ -75,7 +75,6 @@ class DecisionUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=250)
     description: str | None = Field(default=None, min_length=1)
     decision_type: str | None = Field(default=None, min_length=1, max_length=80)
-    status: DecisionStatus | None = None
     reason_text: str | None = None
     reason_source_type: ReasonSourceType | None = None
     reason_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
@@ -122,7 +121,7 @@ class DecisionResponse(BaseModel):
     title: str
     description: str
     decision_type: str
-    status: DecisionStatus
+    source: DecisionSource
     reason_text: str | None
     reason_source_type: ReasonSourceType
     reason_confidence: float | None
@@ -142,7 +141,6 @@ class CandidateDecisionResponse(BaseModel):
     title: str
     description: str
     decision_type: str
-    status: str = "proposed"
     reason_text: str | None = None
     reason_source_type: ReasonSourceType = "UNKNOWN"
     reason_confidence: float = 0.0

@@ -13,12 +13,12 @@
 import React, { useState } from "react";
 import { FileCode2, FolderOpen, GitBranch, Clock3 } from "lucide-react";
 import { baseName, groupByFolder } from "./graphModel";
-import { fmtDate, statusColor } from "./shared";
+import { fmtDate, sourceColor, SOURCE_LABELS } from "./shared";
 
 const COLLAPSED_FILE_LIMIT = 8;
 
-function StatusPill({ status }) {
-  const col = statusColor(status);
+function SourcePill({ source }) {
+  const col = sourceColor(source);
   return (
     <span
       style={{
@@ -33,7 +33,7 @@ function StatusPill({ status }) {
         border: `1px solid ${col}55`,
       }}
     >
-      {status}
+      {SOURCE_LABELS[source] || source}
     </span>
   );
 }
@@ -82,7 +82,7 @@ function DecisionCard({ decision, files, hoveredFile, setHoveredFile }) {
   const groups = groupByFolder(paths);
   const containsHovered = hoveredFile ? decision.filePaths.has(hoveredFile) : false;
   const dimmed = Boolean(hoveredFile) && !containsHovered;
-  const col = statusColor(decision.status);
+  const col = sourceColor(decision.source);
 
   let shown = 0;
   const visibleGroups = [];
@@ -100,7 +100,7 @@ function DecisionCard({ decision, files, hoveredFile, setHoveredFile }) {
         breakInside: "avoid",
         marginBottom: "14px",
         background: "#141a28",
-        border: `1.5px ${decision.status === "proposed" ? "dashed" : "solid"} ${
+        border: `1.5px solid ${
           containsHovered ? "#818cf8" : `${col}88`
         }`,
         borderRadius: "10px",
@@ -111,7 +111,7 @@ function DecisionCard({ decision, files, hoveredFile, setHoveredFile }) {
       }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "6px", flexWrap: "wrap" }}>
-        <StatusPill status={decision.status} />
+        <SourcePill source={decision.source} />
         <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "10px", color: "var(--text-muted)", textTransform: "uppercase" }}>
           <GitBranch size={10} /> {decision.decision_type}
         </span>

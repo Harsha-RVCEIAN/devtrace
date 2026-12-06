@@ -93,10 +93,7 @@ class Alternative:
 @dataclass
 class CandidateDecision:
     """
-    A proposed engineering decision awaiting developer review.
-
-    `status` is ALWAYS "proposed": NLP output is never auto-approved into the
-    authoritative DECISION table.
+    An engineering decision extracted from a conversation.
     """
 
     title: str
@@ -110,7 +107,6 @@ class CandidateDecision:
     reason_confidence: float = 0.0
     alternatives: list[Alternative] = field(default_factory=list)
     evidence: list[Evidence] = field(default_factory=list)
-    status: str = "proposed"
     project_id: UUID | None = None
     interaction_id: UUID | None = None
     # Indices into the conversation's agent file edits that the LLM said implement

@@ -52,18 +52,21 @@ def test_build_database_url_normalizes_supabase_uri_and_adds_sslmode():
     assert url.query.get("sslmode") == "require"
 
 
-def test_mcp_server_registers_all_five_tools():
+def test_mcp_server_registers_all_tools():
     tool_names = {t.name for t in mcp_server._tool_manager.list_tools()}
     assert {
         "why_does_this_exist",
-        "get_active_decisions",
+        "list_decisions",
+        "update_decision",
+        "link_files",
+        "unlink_file",
         "get_rejected_alternatives",
         "check_change",
         "record_decision",
     }.issubset(tool_names)
 
 
-def test_mcp_tools_enforce_membership_and_proposed_status_and_unknown_provenance():
+def test_mcp_tools_enforce_membership_and_agent_source_and_unknown_provenance():
     db = _make_db()
     try:
         owner = User(name="Owner", email="owner@example.com")
@@ -79,7 +82,7 @@ def test_mcp_tools_enforce_membership_and_proposed_status_and_unknown_provenance
 
         # 1. Outsider is blocked on every tool
         with pytest.raises(PermissionError):
-            mcp_tools.get_active_decisions(db, project_id=pid, user_id=str(outsider.user_id))
+            mcp_tools.list_decisions(db, project_id=pid, user_id=str(outsider.user_id))
 
         # 2. Unlinked commit returns provenance_status == "UNKNOWN"
         ingest_commit_with_changes(
@@ -106,7 +109,7 @@ def test_mcp_tools_enforce_membership_and_proposed_status_and_unknown_provenance
         )
         assert unknown_res["provenance_status"] == "UNKNOWN"
 
-        # 3. record_decision forces status="proposed" and stores alternatives
+        # 3. record_decision tags source="agent" and stores alternatives
         recorded = mcp_tools.record_decision(
             db,
             title="Use PostgreSQL for orders",
@@ -122,7 +125,7 @@ def test_mcp_tools_enforce_membership_and_proposed_status_and_unknown_provenance
             project_id=pid,
             user_id=uid,
         )
-        assert recorded["status"] == "proposed"
+        assert recorded["source"] == "agent"
         assert recorded["interaction_id"] is not None
 
         # 4. get_rejected_alternatives finds MongoDB + rationale
@@ -140,6 +143,19 @@ def test_mcp_tools_enforce_membership_and_proposed_status_and_unknown_provenance
             user_id=uid,
         )
         assert len(chk["matching_rejected_alternatives"]) == 1
+
+        # 6. The agent can correct an already-recorded decision, but not one in another project.
+        updated = mcp_tools.update_decision(
+            db,
+            decision_id=recorded["decision_id"],
+            title="Use PostgreSQL for order storage",
+            project_id=pid,
+            user_id=uid,
+        )
+        assert updated["title"] == "Use PostgreSQL for order storage"
+        assert updated["source"] == "agent"
+        with pytest.raises(ValueError):
+            mcp_tools.update_decision(db, decision_id=recorded["decision_id"], project_id=pid, user_id=uid)
     finally:
         db.close()
 
@@ -187,7 +203,7 @@ def test_mcp_record_decision_links_committed_and_pending_files_then_sync_attache
             prompt="split it up please",
             repo_path=str(tmp_path),
         )
-        assert res["status"] == "proposed"
+        assert res["source"] == "agent"
         assert res["commits_synced"]["synced_commits"] == 1
         assert {f["file_path"]: f["status"] for f in res["files"]} == {
             "a.py": "linked_committed",

@@ -2,22 +2,10 @@ import React, { useState } from "react";
 import { Github, Mail, Terminal, ArrowRight } from "lucide-react";
 import {
   getGitHubLoginUrl,
-  getGoogleLoginUrl,
   loginWithEmail,
   registerWithEmail,
   startOAuthLogin,
 } from "../api/client";
-
-function GoogleIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
-      <path
-        fill="#EA4335"
-        d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.8-5.5 3.8-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.9 1.5l2.6-2.5C16.9 3.4 14.7 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.9 9.1-9.3 0-.6-.1-1.1-.2-1.6H12z"
-      />
-    </svg>
-  );
-}
 
 export function Login({ onAuthSuccess, onForgotPassword }) {
   const [showEmailForm, setShowEmailForm] = useState(false);
@@ -133,32 +121,6 @@ export function Login({ onAuthSuccess, onForgotPassword }) {
         >
           <Github size={18} />
           {oauthLoading === "github" ? "Connecting to GitHub..." : "Continue with GitHub"}
-        </a>
-
-        {/* Secondary: Continue with Google */}
-        <a
-          href={getGoogleLoginUrl()}
-          onClick={(e) => handleOAuthClick(e, "google")}
-          aria-disabled={oauthLoading !== null}
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: "10px",
-            width: "100%",
-            padding: "10px 16px",
-            borderRadius: "6px",
-            background: "var(--bg-surface-elevated)",
-            border: "1px solid var(--border-strong)",
-            color: "var(--text-main)",
-            fontWeight: 500,
-            fontSize: "14px",
-            textDecoration: "none",
-            opacity: oauthLoading === "google" ? 0.7 : 1,
-          }}
-        >
-          <GoogleIcon />
-          {oauthLoading === "google" ? "Connecting to Google..." : "Continue with Google"}
         </a>
 
         {oauthError && (

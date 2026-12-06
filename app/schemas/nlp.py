@@ -54,7 +54,6 @@ class CandidateDecisionResponse(BaseModel):
     reason_confidence: float = 0.0
     alternatives: list[AlternativeResponse] = Field(default_factory=list)
     evidence: list[EvidenceResponse] = Field(default_factory=list)
-    status: str = "proposed"
     project_id: UUID | None = None
     interaction_id: UUID | None = None
 

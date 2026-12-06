@@ -26,7 +26,6 @@ export function ImportChatsModal({ projectId, onClose, onIngested }) {
         project_id: projectId,
         engine,
         auto_link: true,
-        auto_approve: true,
         ...payload,
       });
       if (onIngested) onIngested(res);

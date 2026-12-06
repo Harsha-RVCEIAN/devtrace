@@ -15,7 +15,7 @@ During modern software development with AI assistants (e.g. Claude Code, Antigra
 Without automated extraction, this architectural context is lost forever, resulting in untracked decisions and code changes missing causal provenance.
 
 ### The Non-Negotiable DBMS Invariant
-> **Strict Proposed Staging:** Machine learning and NLP extractors are treated as **untrusted proposers**. Extracted decisions are **always staged** with `status='proposed'`. They are never auto-inserted into the authoritative PostgreSQL `DECISION` table without human developer review and authorization.
+> **Source tagging:** Extracted decisions are stored directly and tagged with the engine that produced them (`source='rules'` or `'ai'`); the web UI is read-only and has no approval step.
 
 ---
 
@@ -249,7 +249,6 @@ Multi-turn extraction endpoint accepting an array of dialogue turns.
       "reason_text": "it has a simpler lifecycle and safer browser storage.",
       "reason_source_type": "EXPLICIT",
       "reason_confidence": 0.8,
-      "status": "proposed",
       "alternatives": [
         {
           "description": "Redis Session Based Auth",

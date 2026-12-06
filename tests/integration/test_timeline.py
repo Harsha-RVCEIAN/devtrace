@@ -57,7 +57,7 @@ def test_project_timeline_returns_unified_sorted_feed(db_session):
         title="Adopt PostgreSQL",
         description="Relational database for ACID transactions",
         decision_type="architecture",
-        status="active",
+        source="ai",
         reason_text="ACID compliance",
         reason_source_type="EXPLICIT",
         decided_at=t2,
@@ -145,7 +145,7 @@ def test_project_timeline_undated_decisions_are_deterministic_and_unfabricated(d
         title="Undated Proposal A",
         description="Awaiting approval",
         decision_type="architecture",
-        status="proposed",
+        source="ai",
         decided_at=None,
     )
     undated_b = Decision(
@@ -153,7 +153,7 @@ def test_project_timeline_undated_decisions_are_deterministic_and_unfabricated(d
         title="Undated Proposal B",
         description="Also awaiting approval",
         decision_type="database",
-        status="proposed",
+        source="ai",
         decided_at=None,
     )
     db_session.add_all([commit, interaction, undated_a, undated_b])
@@ -207,7 +207,7 @@ def test_project_timeline_equal_timestamps_use_stable_secondary_order(db_session
         title="Same Timestamp Decision",
         description="Recorded at exact same second",
         decision_type="architecture",
-        status="active",
+        source="ai",
         decided_at=t_same,
     )
     commit = GitCommit(

@@ -9,7 +9,7 @@ Purpose:
 Ordering contract:
     1. Dated events (timestamp is not None) appear first, sorted chronologically
        descending (newest first).
-    2. Undated events (e.g., proposed decisions with decided_at=None) are NEVER
+    2. Undated events (e.g., decisions with decided_at=None) are NEVER
        assigned a fabricated current timestamp; they have timestamp=None and
        timestamp_is_known=False, and appear deterministically after dated events.
     3. Equal timestamps and undated events use (event_type, str(event_id))
@@ -97,7 +97,7 @@ def get_project_timeline(
                 actor_id=None,
                 details={
                     "decision_type": item.decision_type,
-                    "status": item.status,
+                    "source": item.source,
                     "reason_source_type": item.reason_source_type,
                     "reason_text": item.reason_text,
                     "replaced_by_decision_id": str(item.replaced_by_decision_id)

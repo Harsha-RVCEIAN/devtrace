@@ -187,20 +187,15 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
   };
 
   const filePaths = new Set(codeChanges.map((c) => c.file_path));
-  // A file counts as linked when at least one non-rejected decision explains it.
+  // A file counts as linked when at least one decision explains it.
   const linkedPaths = new Set(
-    codeChanges
-      .filter((c) => (c.linked_decisions || []).some((d) => d.status !== "rejected"))
-      .map((c) => c.file_path)
+    codeChanges.filter((c) => (c.linked_decisions || []).length > 0).map((c) => c.file_path)
   );
-  const visibleDecisionsCount = decisions.filter((d) => d.status !== "rejected").length;
-  const proposedCount = decisions.filter((d) => d.status === "proposed").length;
 
   const metrics = [
     { label: "Commits", value: commits.length },
     { label: "Files", value: filePaths.size },
-    { label: "Decisions", value: visibleDecisionsCount },
-    { label: "Proposed", value: proposedCount },
+    { label: "Decisions", value: decisions.length },
     { label: "Files linked", value: `${linkedPaths.size}/${filePaths.size}` },
   ];
 

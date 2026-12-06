@@ -69,7 +69,7 @@ def _build_provenance_response(
             title=decision.title,
             description=decision.description,
             decision_type=decision.decision_type,
-            status=decision.status,
+            source=decision.source,
             reason_text=decision.reason_text,
             reason_source_type=decision.reason_source_type,
             reason_confidence=decision.reason_confidence,
@@ -106,7 +106,7 @@ def _linked_summaries(
         LinkedDecisionSummary(
             decision_id=link.decision_id,
             title=decisions_by_id[link.decision_id].title,
-            status=decisions_by_id[link.decision_id].status,
+            source=decisions_by_id[link.decision_id].source,
             origin=link.origin,
             confidence=link.confidence,
             is_primary=link.decision_id == change.decision_id,

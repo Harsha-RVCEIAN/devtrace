@@ -196,14 +196,6 @@ class Settings(BaseSettings):
         default=SecretStr(""),
         validation_alias="GITHUB_CLIENT_SECRET",
     )
-    google_client_id: str = Field(
-        default="",
-        validation_alias="GOOGLE_CLIENT_ID",
-    )
-    google_client_secret: SecretStr = Field(
-        default=SecretStr(""),
-        validation_alias="GOOGLE_CLIENT_SECRET",
-    )
 
     # Password recovery & SMTP email delivery settings
     smtp_host: str = Field(

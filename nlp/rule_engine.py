@@ -303,7 +303,6 @@ class RuleEngine:
                 reason_confidence=rationale_res.confidence,
                 alternatives=sorted_alts,
                 evidence=all_evidence,
-                status="proposed",
                 project_id=project_id,
                 interaction_id=interaction_id,
             )

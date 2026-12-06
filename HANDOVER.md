@@ -47,6 +47,13 @@ DevTrace is an engineering provenance system: users, OAuth accounts, projects, m
 
 ---
 
+### 2b. Status removed, source added (2026-12-06, later; uncommitted)
+- `decision.status` (proposed/active/replaced/rejected) and the `active_decisions` view are gone (migration `e5a7c1b3d9f2`, **applied to the local test DB only, NOT to Supabase yet**). New `decision.source` = `rules` | `ai` | `agent` (import engine that actually ran; MCP = `agent`). Existing rows default to `ai`.
+- Graph toolbar: "Rules import" and "AI import (Groq/auto)" checkboxes replace the status filter and Rejected toggle; agent decisions are always shown. `auto_approve` removed from the ingest API.
+- MCP: `get_active_decisions` -> `list_decisions`; new `update_decision`, `link_files`, `unlink_file` (can edit any decision, whatever its source).
+- Google OAuth removed (routes, config, login button, env). The `oauth_account.provider` check still allows 'google' (harmless).
+- Tests: 94 passed, 1 skipped. Next: deployment.
+
 ## 3. Verification state
 
 - `pytest tests` with `DEVTRACE_TEST_DATABASE_URL` pointing at local `devtrace_test_db` (migrated to head this session): **79 passed, 1 skipped** (live Ollama). New tests: `tests/unit/test_file_linking.py`, MCP end-to-end test in `tests/unit/test_mcp_tools.py`, directive test in `tests/unit/test_transcript_nlp.py`.
@@ -79,7 +86,7 @@ DevTrace is an engineering provenance system: users, OAuth accounts, projects, m
 
 - Explain design choices and how files work underneath before/when creating them; ask for input on non-trivial decisions first.
 - Keep code logical, readable, and free of "vibe-coded" clever tricks.
-- Maintain DBMS invariants: automated/MCP extractions stay `status="proposed"`, composite FKs enforce project isolation, `ON DELETE RESTRICT` protects audit history, missing rationale stays `UNKNOWN`.
+- Maintain DBMS invariants: composite FKs enforce project isolation, `ON DELETE RESTRICT` protects audit history, missing rationale stays `UNKNOWN`.
 - Do not mention AI co-authors in git commit messages.
 - Do not auto-push to remote unless asked.
 - Keep `HANDOVER.md` updated at the end of every session / major milestone.

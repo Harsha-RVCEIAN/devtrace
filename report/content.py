@@ -63,7 +63,7 @@ BLOCKS = [
      "primary keys, composite foreign keys, CHECK constraints and ON DELETE RESTRICT, and the schema is "
      "managed with four Alembic migrations. The backend is written in Python using FastAPI and "
      "SQLAlchemy, and provides 42 API endpoints. Users can sign in with an email and password or with "
-     "their GitHub or Google account. The frontend is a React application with a projects page and a "
+     "their GitHub account. The frontend is a React application with a projects page and a "
      "graph view of each project. The system was tested with 52 unit tests and with real data from our "
      "own repositories: 5 projects, 53 commits and 241 code changes."),
 
@@ -88,7 +88,7 @@ BLOCKS = [
           "Database access and schema versions"],
          ["Validation and Security", "Pydantic, cryptography", "Pydantic 2.x",
           "Input validation and encryption of login tokens"],
-         ["Integrations", "GitHub API, Google OAuth, Groq, MCP", "MCP 2.x",
+         ["Integrations", "GitHub API, Groq, MCP", "MCP 2.x",
           "Login, repository import, LLM extraction, coding-agent tools"],
          ["Frontend", "React, Vite, React Flow", "React 18", "Web interface and graph view"],
          ["Testing", "pytest", "pytest 9.x", "Unit and integration tests"],
@@ -110,7 +110,7 @@ BLOCKS = [
     ("para", "The system is divided into five modules, which match the processes in the Level 1 DFD."),
     ("module", "Module 1: Login and Project Management"),
     ("bullets", [
-        "Users can register and sign in with an email and password, or through GitHub or Google. "
+        "Users can register and sign in with an email and password, or through GitHub. "
         "Passwords are stored as salted hashes and the session is kept in a signed cookie.",
         "Users can create a project or import one from GitHub, and invite teammates. A user can only see "
         "the projects they are a member of.",
@@ -122,11 +122,11 @@ BLOCKS = [
         "Decisions, reasons and alternatives are extracted from the conversation. Files that the AI agent "
         "edited while carrying out a decision are linked to it through the commit that contains the edit.",
         "A coding agent (Antigravity) can record decisions itself while it works, through an MCP server "
-        "with a fixed set of tools. These decisions are stored as proposed.",
+        "with a fixed set of tools. These decisions are tagged as coming from the agent.",
     ]),
     ("module", "Module 3: Decisions, Alternatives and Evidence"),
     ("bullets", [
-        "A decision has a title, description, type, status (proposed, active, replaced or rejected) and a "
+        "A decision has a title, description, type, source (rules, ai or agent) and a "
         "reason. A newer decision can replace an older one.",
         "Each alternative and each piece of evidence for a decision is stored as a separate record.",
     ]),
@@ -156,7 +156,7 @@ BLOCKS = [
     ("para", "Every entity uses a UUID as its primary key. The entities are:"),
     ("bullets", [
         "**User:** user_id, name, email (unique), role and created_at. A separate OAuth account table "
-        "stores the GitHub or Google account linked to a user.",
+        "stores the GitHub account linked to a user.",
         "**Project:** project_id, project_name, description, repository_url and created_at.",
         "**Project Member:** connects users and projects. Its key is (project_id, user_id), and it stores "
         "the member's role and joining date.",
@@ -233,7 +233,7 @@ BLOCKS = [
      ["Table Name", "Primary Key", "Foreign Keys", "Key Constraints"],
      [
          ["app_user", "user_id", "None", "email is unique"],
-         ["oauth_account", "oauth_account_id", "user_id", "provider is github or google"],
+         ["oauth_account", "oauth_account_id", "user_id", "provider is github"],
          ["project", "project_id", "None", "project_name not null"],
          ["project_member", "(project_id, user_id)", "project_id, user_id", "composite primary key"],
          ["ai_interaction", "interaction_id", "(project_id, user_id)", "prompt and response not null"],
@@ -278,8 +278,8 @@ BLOCKS = [
          ["CHECK constraints (14)", "status, origin, provider, confidence, line counts, token expiry",
           "Invalid values are rejected by the database"],
          ["ON DELETE RESTRICT", "All foreign keys", "Records that have history cannot be deleted"],
-         ["Views (2)", "active_decisions, changes_missing_provenance",
-          "List active decisions and changes with no known source"],
+         ["View (1)", "changes_missing_provenance",
+          "List changes with no known source"],
          ["Function (1)", "get_project_provenance_summary", "Counts of changes by origin for a project"],
          ["Indexes", "Indexes on decision_id, partial index on changes with no source",
           "Faster lookups and reports"],
@@ -403,7 +403,7 @@ BLOCKS = [
     ("chapter", "Appendix: Snapshots"),
     ("intro", "This appendix contains screenshots of the application running with our project data."),
     ("section", "Sign-In Page"),
-    ("para", "Figure A1 shows the sign-in page. Users can sign in with GitHub, Google or an email and password."),
+    ("para", "Figure A1 shows the sign-in page. Users can sign in with GitHub or an email and password."),
     ("figure", "01_login.png", "Figure A1: Sign-In Page", 0.9),
     ("section", "Projects and GitHub Import"),
     ("para",

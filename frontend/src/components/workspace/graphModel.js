@@ -38,9 +38,8 @@ export function decisionIdsOf(change) {
  *   decisionById: Map<string, object>,
  * }}
  */
-export function buildModel(codeChanges, decisions, { showRejected = false } = {}) {
-  const visible = decisions.filter((d) => showRejected || d.status !== "rejected");
-  const decisionById = new Map(visible.map((d) => [d.decision_id, { ...d, filePaths: new Set() }]));
+export function buildModel(codeChanges, decisions) {
+  const decisionById = new Map(decisions.map((d) => [d.decision_id, { ...d, filePaths: new Set() }]));
 
   const files = new Map();
   for (const ch of codeChanges) {

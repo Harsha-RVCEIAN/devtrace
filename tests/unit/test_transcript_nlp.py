@@ -35,7 +35,6 @@ def test_user_acceptance_conversational_security_auth():
     assert len(result.candidates) == 1
 
     candidate = result.candidates[0]
-    assert candidate.status == "proposed"
     assert candidate.decision_type == "security"
     assert candidate.chosen_option == "Redis Session Based Auth"
     assert candidate.title == "Adopt Redis Session Based Auth"

@@ -53,7 +53,7 @@ def test_code_change_links_to_interaction_and_decision(db_session):
         title="Keep validation in a dedicated helper",
         description="The helper keeps validation reusable.",
         decision_type="implementation",
-        status="active",
+        source="ai",
         reason_source_type="EXPLICIT",
         reason_confidence=1.0,
         reason_text="The helper keeps validation reusable.",

@@ -205,8 +205,8 @@ class Decision(Base):
             ondelete="RESTRICT",
         ),
         CheckConstraint(
-            "status IN ('proposed', 'active', 'replaced', 'rejected')",
-            name="ck_decision_status",
+            "source IN ('rules', 'ai', 'agent')",
+            name="ck_decision_source",
         ),
         CheckConstraint(
             "reason_source_type IN ('EXPLICIT', 'INFERRED', 'UNKNOWN')",
@@ -235,7 +235,8 @@ class Decision(Base):
     title: Mapped[str] = mapped_column(String(250), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     decision_type: Mapped[str] = mapped_column(String(80), nullable=False)
-    status: Mapped[str] = mapped_column(String(20), nullable=False, default="proposed")
+    # Where the decision came from: rule-based import, LLM import, or a coding agent (MCP).
+    source: Mapped[str] = mapped_column(String(10), nullable=False, default="ai")
     reason_text: Mapped[str | None] = mapped_column(Text)
     reason_source_type: Mapped[str] = mapped_column(
         String(10), nullable=False, default="UNKNOWN"

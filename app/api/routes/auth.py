@@ -1,8 +1,7 @@
 """
 app/api/routes/auth.py
 
-Authentication routes for GitHub OAuth (primary), Google OAuth (secondary),
-and email/password login & registration (fallback).
+Authentication routes for GitHub OAuth and email/password login & registration.
 """
 
 import secrets
@@ -308,100 +307,6 @@ def github_callback(
         provider_username=profile.get("login"),
         access_token=access_token,
         scopes=token_data.get("scope", "read:user user:email repo"),
-    )
-
-    redirect = RedirectResponse(url=settings.frontend_url)
-    redirect.delete_cookie(key=_STATE_COOKIE_NAME, path="/")
-    _set_session_cookie(redirect, user.user_id)
-    return redirect
-
-
-@router.get("/google/login", summary="Redirect to Google OAuth")
-def google_login(request: Request) -> RedirectResponse:
-    if not settings.google_client_id or not settings.google_client_secret.get_secret_value():
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Google OAuth is not configured on the server.",
-        )
-
-    state = secrets.token_urlsafe(24)
-    callback_url = str(request.url_for("google_callback"))
-    params = urlencode(
-        {
-            "client_id": settings.google_client_id,
-            "redirect_uri": callback_url,
-            "response_type": "code",
-            "scope": "openid email profile",
-            "state": state,
-            "access_type": "online",
-        }
-    )
-    redirect = RedirectResponse(url=f"https://accounts.google.com/o/oauth2/v2/auth?{params}")
-    redirect.set_cookie(
-        key=_STATE_COOKIE_NAME,
-        value=state,
-        httponly=True,
-        samesite="lax",
-        max_age=600,
-        path="/",
-    )
-    return redirect
-
-
-@router.get("/google/callback", name="google_callback", summary="Handle Google OAuth callback")
-def google_callback(
-    request: Request,
-    db: DatabaseSession,
-    code: str | None = None,
-    state: str | None = None,
-) -> RedirectResponse:
-    expected_state = request.cookies.get(_STATE_COOKIE_NAME)
-    if not code or not state or not expected_state or not secrets.compare_digest(state, expected_state):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired OAuth state.",
-        )
-
-    callback_url = str(request.url_for("google_callback"))
-    with httpx.Client(timeout=15.0) as client:
-        token_res = client.post(
-            "https://oauth2.googleapis.com/token",
-            data={
-                "client_id": settings.google_client_id,
-                "client_secret": settings.google_client_secret.get_secret_value(),
-                "code": code,
-                "grant_type": "authorization_code",
-                "redirect_uri": callback_url,
-            },
-        )
-        if token_res.status_code != 200:
-            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Google token exchange failed.")
-        access_token = token_res.json().get("access_token")
-        if not access_token:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Google did not return an access token.")
-
-        userinfo_res = client.get(
-            "https://openidconnect.googleapis.com/v1/userinfo",
-            headers={"Authorization": f"Bearer {access_token}"},
-        )
-        if userinfo_res.status_code != 200:
-            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Failed to fetch Google userinfo.")
-        profile = userinfo_res.json()
-
-    email = profile.get("email")
-    if not email or not profile.get("email_verified", True):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No verified Google email available.")
-
-    user = upsert_oauth_user(
-        db,
-        provider="google",
-        provider_user_id=str(profile["sub"]),
-        email=email,
-        name=profile.get("name") or email.split("@")[0],
-        avatar_url=profile.get("picture"),
-        provider_username=None,
-        access_token=None,
-        scopes="openid email profile",
     )
 
     redirect = RedirectResponse(url=settings.frontend_url)

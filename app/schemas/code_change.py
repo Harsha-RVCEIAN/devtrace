@@ -72,7 +72,7 @@ class DecisionSummary(BaseModel):
     title: str
     description: str
     decision_type: str
-    status: str
+    source: str
     reason_text: str | None
     reason_source_type: str
     reason_confidence: float | None
@@ -102,7 +102,7 @@ class LinkedDecisionSummary(BaseModel):
 
     decision_id: UUID
     title: str
-    status: str
+    source: str
     origin: CodeChangeOrigin
     confidence: float | None = None
     is_primary: bool = False

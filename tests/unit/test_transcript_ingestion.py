@@ -170,7 +170,7 @@ def test_ingest_transcript_endpoint_stages_proposed_and_autolinks():
         data = ingest.json()
         assert data["turns_count"] == 2
         assert len(data["staged_decisions"]) == 1
-        assert data["staged_decisions"][0]["status"] == "active"
+        assert data["staged_decisions"][0]["source"] == "rules"
         # Auto-linked only session_store.py (mentioned in chat), not README.md
         assert len(data["auto_linked_changes"]) == 1
         assert data["auto_linked_changes"][0]["file_path"] == "app/auth/session_store.py"
@@ -182,7 +182,6 @@ def test_ingest_transcript_endpoint_stages_proposed_and_autolinks():
             json={
                 "project_id": pid,
                 "engine": "rules",
-                "auto_approve": False,
                 "raw_text": (
                     "User: Should we use PostgreSQL or MongoDB?\n"
                     "Assistant: PostgreSQL gives ACID transactions.\n"
@@ -197,7 +196,7 @@ def test_ingest_transcript_endpoint_stages_proposed_and_autolinks():
         bdata = batch.json()
         assert bdata["interactions_count"] == 2
         assert len(bdata["staged_decisions"]) == 1
-        assert bdata["staged_decisions"][0]["status"] == "proposed"
+        assert bdata["staged_decisions"][0]["source"] == "rules"
 
         # Turn-scoped linking + tool_calls: Turn 1 edits auth.py (no decision),
         # Turn 2 decides PostgreSQL and edits db.py -> ONLY db.py links to PostgreSQL!

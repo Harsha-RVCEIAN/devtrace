@@ -17,7 +17,7 @@ import { ReactFlow, Background, Controls, Handle, Position, MarkerType } from "@
 import "@xyflow/react/dist/style.css";
 import { Folder, FolderOpen, FileCode2, GitBranch } from "lucide-react";
 import { orderForMap } from "./graphModel";
-import { statusColor } from "./shared";
+import { sourceColor, SOURCE_LABELS } from "./shared";
 
 const LEFT_X = 0;
 const FILE_X = 34;
@@ -86,7 +86,7 @@ function FileNode({ data }) {
 
 function DecisionNode({ data }) {
   const d = data.decision;
-  const col = statusColor(d.status);
+  const col = sourceColor(d.source);
   return (
     <div
       style={{
@@ -95,7 +95,7 @@ function DecisionNode({ data }) {
         padding: "8px 12px",
         borderRadius: 8,
         background: "#151a28",
-        border: `1.5px ${d.status === "proposed" ? "dashed" : "solid"} ${data.highlight ? "#818cf8" : col}`,
+        border: `1.5px solid ${data.highlight ? "#818cf8" : col}`,
         color: "#f3f4f6",
         opacity: data.dim ? 0.18 : 1,
         cursor: "pointer",
@@ -104,7 +104,7 @@ function DecisionNode({ data }) {
     >
       <Handle type="target" position={Position.Left} style={{ background: col, width: 6, height: 6 }} />
       <div style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 9.5, fontWeight: 700, color: col, textTransform: "uppercase" }}>
-        <GitBranch size={10} /> {d.decision_type} · {d.status}
+        <GitBranch size={10} /> {d.decision_type} · {SOURCE_LABELS[d.source] || d.source}
         <span style={{ marginLeft: "auto", color: "#9ca3af", fontWeight: 500, textTransform: "none" }}>
           {data.fileCount} file{data.fileCount === 1 ? "" : "s"}
         </span>

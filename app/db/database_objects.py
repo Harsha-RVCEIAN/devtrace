@@ -13,21 +13,6 @@ from alembic_utils.pg_view import PGView
 from alembic_utils.pg_function import PGFunction
 
 
-active_decisions = PGView(
-    schema="public",
-    signature="active_decisions",
-    definition="""
-        SELECT
-            decision_id,
-            project_id,
-            title,
-            decision_type,
-            decided_at
-        FROM decision
-        WHERE status = 'active'
-    """,
-)
-
 changes_missing_provenance = PGView(
     schema="public",
     signature="changes_missing_provenance",
@@ -81,7 +66,6 @@ get_project_provenance_summary = PGFunction(
 )
 
 database_objects = [
-    active_decisions,
     changes_missing_provenance,
     get_project_provenance_summary,
 ]

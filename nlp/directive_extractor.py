@@ -173,7 +173,6 @@ def find_directive_decisions(
                 reason_confidence=rationale.confidence,
                 alternatives=alternatives,
                 evidence=evidence,
-                status="proposed",
                 project_id=project_id,
                 interaction_id=interaction_id,
             )

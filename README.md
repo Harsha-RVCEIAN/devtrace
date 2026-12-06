@@ -87,7 +87,7 @@ provenance when evidence is insufficient.
 ### AI-facing
 
 The intended controlled interface can expose operations such as: -
-`why_does_this_exist(file, line)` - `get_active_decisions(project)` -
+`why_does_this_exist(file, line)` - `list_decisions(project)` -
 `get_rejected_alternatives(topic)` - `check_change(description)` -
 `record_decision(...)` --- submit a candidate for developer approval,
 not silently accept it.
@@ -277,7 +277,7 @@ Stores technical decisions. `interaction_id` may be null for a manually
 recorded decision. `replaced_by_decision_id` is a self-referencing
 foreign key that preserves replacement history.
 
-Suggested `status` values: `proposed`, `active`, `replaced`, `rejected`.
+`source` values: `rules` (rule-based chat import), `ai` (Groq/auto chat import), `agent` (recorded by a coding agent through MCP).
 
 Suggested `reason_source_type` values: - `EXPLICIT`: the source directly
 states the reason. - `INFERRED`: the reason is inferred and must be
@@ -483,13 +483,14 @@ matches the checkout's GitHub `origin` remote to the user's DevTrace project.
 | `project_status(repo_path)` | Which project/user the workspace maps to; decision counts. |
 | `check_change(description, file_paths)` | Active decisions, rejected alternatives and file history relevant to a planned change. |
 | `why_does_this_exist(file_path, line)` | Commits, decisions, rationale and chat behind a file. |
-| `get_active_decisions`, `get_rejected_alternatives(topic)` | Read the decision history. |
-| `record_decision(title, description, file_paths, reason_text, alternatives, prompt)` | Stage a decision (always `proposed`) and link the files the agent changed. Uncommitted files are stored as pending changes (`commit_id` NULL). |
+| `list_decisions`, `get_rejected_alternatives(topic)` | Read the decision history. |
+| `update_decision(decision_id, title, description, decision_type, reason_text)`, `link_files`, `unlink_file` | Correct a decision that is already stored, whatever its source. |
+| `record_decision(title, description, file_paths, reason_text, alternatives, prompt)` | Record a decision (`source='agent'`) and link the files the agent changed. Uncommitted files are stored as pending changes (`commit_id` NULL). |
 | `sync_commits(repo_path)` | Import the workspace's recent local commits; pending changes attach to their commit. |
 
 Safety rules: no arbitrary SQL; named operations with validated parameters;
-project membership checked on every call; decisions recorded by an agent are stored as
-`proposed` (the web UI is read-only and does not approve them); missing rationale stays
+project membership checked on every call; decisions recorded by an agent are tagged
+`agent` (the web UI is read-only; there is no approval step); missing rationale stays
 `UNKNOWN`.
 
 ### Antigravity setup
@@ -682,7 +683,7 @@ cp .env.example .env
 
 Key settings in `.env`:
 - **Database:** Set `DATABASE_URL` (e.g. Supabase Session Pooler URI `postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres`, `DB_SSLMODE=require`) **or** local `DB_HOST` / `DB_PORT` / `DB_NAME` / `DB_USER` / `DB_PASSWORD`.
-- **Auth & OAuth:** `AUTH_SECRET_KEY`, `FRONTEND_URL=http://localhost:5173`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` (optional `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`).
+- **Auth & OAuth:** `AUTH_SECRET_KEY`, `FRONTEND_URL=http://localhost:5173`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`.
 - **NLP Engine & Your Own API Key:**
   ```dotenv
   NLP_ENGINE=auto

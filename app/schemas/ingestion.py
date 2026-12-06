@@ -21,7 +21,6 @@ class IngestTranscriptRequest(BaseModel):
     raw_text: str | None = None
     commit_id: UUID | None = None
     auto_link: bool = True
-    auto_approve: bool = True
 
     @model_validator(mode="after")
     def validate_source_supplied(self) -> "IngestTranscriptRequest":
@@ -60,7 +59,6 @@ class BatchIngestTranscriptRequest(BaseModel):
     raw_text: str | None = None
     conversations: list[BatchTranscriptItem] | None = None
     auto_link: bool = True
-    auto_approve: bool = True
 
     @model_validator(mode="after")
     def validate_batch_source(self) -> "BatchIngestTranscriptRequest":

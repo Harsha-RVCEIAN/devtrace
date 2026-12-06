@@ -12,7 +12,7 @@ Output:
 Responsibilities:
     - Define tables in dependency order.
     - Enforce entity and referential integrity.
-    - Validate statuses, provenance types, confidence, and line counts.
+    - Validate sources, provenance types, confidence, and line counts.
     - Prevent cross-project code-change references.
     - Preserve provenance history through RESTRICT deletion rules.
 
@@ -92,7 +92,7 @@ CREATE TABLE decision (
     title VARCHAR(250) NOT NULL,
     description TEXT NOT NULL,
     decision_type VARCHAR(80) NOT NULL,
-    status VARCHAR(20) NOT NULL DEFAULT 'proposed',
+    source VARCHAR(10) NOT NULL DEFAULT 'ai',
     reason_text TEXT,
     reason_source_type VARCHAR(10) NOT NULL DEFAULT 'UNKNOWN',
     reason_confidence FLOAT,
@@ -113,8 +113,8 @@ CREATE TABLE decision (
         REFERENCES decision(decision_id)
         ON DELETE RESTRICT,
 
-    CONSTRAINT ck_decision_status
-        CHECK (status IN ('proposed', 'active', 'replaced', 'rejected')),
+    CONSTRAINT ck_decision_source
+        CHECK (source IN ('rules', 'ai', 'agent')),
 
     CONSTRAINT ck_decision_reason_source
         CHECK (reason_source_type IN ('EXPLICIT', 'INFERRED', 'UNKNOWN')),

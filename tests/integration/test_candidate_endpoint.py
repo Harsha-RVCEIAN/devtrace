@@ -68,7 +68,6 @@ def test_extract_candidates_from_interaction_success(db_session):
     candidate = data["candidates"][0]
     assert candidate["title"] == "Adopt PostgreSQL"
     assert candidate["decision_type"] == "architecture"
-    assert candidate["status"] == "proposed"  # Strict invariant
     assert candidate["reason_source_type"] == "EXPLICIT"
     assert candidate["reason_confidence"] >= 0.85
     assert len(candidate["alternatives"]) >= 2

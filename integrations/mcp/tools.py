@@ -6,9 +6,9 @@ Controlled, project-scoped tool implementations for the DevTrace MCP server.
 Safety invariants:
 1. No arbitrary SQL execution — all operations use validated SQLAlchemy service calls.
 2. Every call verifies ProjectMember(project_id, user_id) before reading or writing.
-3. Read-only by default. Writes: `record_decision` always forces
-   `status="proposed"` so AI assistants can never self-approve decisions, and
-   `sync_commits` only imports commits that exist in the user's own checkout.
+3. Writes are limited to the user's own projects: `record_decision` (tagged
+   source="agent"), `update_decision`, `link_files` / `unlink_file`, and
+   `sync_commits`, which only imports commits that exist in the user's checkout.
 4. Missing provenance/rationale explicitly returns "UNKNOWN" instead of fabricating.
 """
 
@@ -24,17 +24,23 @@ from sqlalchemy.orm import Session
 from app.models.entities import (
     Alternative,
     CodeChange,
+    CodeChangeDecision,
     Decision,
     Evidence,
     Project,
     ProjectMember,
     User,
 )
-from app.schemas.decision import DecisionCreate
+from app.schemas.decision import DecisionCreate, DecisionUpdate
 from app.schemas.interaction import InteractionCreate
 from app.services.alternative_service import create_alternative, list_decision_alternatives
-from app.services.decision_service import create_decision, list_project_decisions
-from app.services.decision_link_service import link_change_to_decision
+from app.services.decision_service import (
+    create_decision,
+    get_decision,
+    list_project_decisions,
+    update_decision as update_decision_record,
+)
+from app.services.decision_link_service import link_change_to_decision, unlink_change_from_decision
 from app.services.interaction_service import create_interaction
 from app.services.local_git_sync_service import (
     github_slug_from_remote,
@@ -247,18 +253,16 @@ def why_does_this_exist(
     }
 
 
-def get_active_decisions(
+def list_decisions(
     db: Session,
     *,
     project_id: str | None = None,
     user_id: str | None = None,
     repo_path: str | None = None,
 ) -> dict[str, Any]:
-    """Return all active engineering decisions in the project with alternatives and evidence."""
+    """Return all engineering decisions in the project with alternatives and evidence."""
     pid, _uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id, repo_path=repo_path)
-    decisions = [
-        d for d in list_project_decisions(db, pid) if d.status == "active"
-    ]
+    decisions = list_project_decisions(db, pid)
 
     output = []
     for d in decisions:
@@ -272,6 +276,7 @@ def get_active_decisions(
                 "title": d.title,
                 "description": d.description,
                 "decision_type": d.decision_type,
+                "source": d.source,
                 "reason_text": d.reason_text,
                 "reason_source_type": d.reason_source_type,
                 "reason_confidence": d.reason_confidence,
@@ -287,7 +292,7 @@ def get_active_decisions(
             }
         )
 
-    return {"project_id": str(pid), "active_decisions": output}
+    return {"project_id": str(pid), "decisions": output}
 
 
 def get_rejected_alternatives(
@@ -320,7 +325,7 @@ def get_rejected_alternatives(
                         "rejected_alternative": alt.description,
                         "decision_id": str(d.decision_id),
                         "decision_title": d.title,
-                        "decision_status": d.status,
+                        "decision_source": d.source,
                         "reason_text": d.reason_text,
                         "reason_source_type": d.reason_source_type,
                     }
@@ -338,20 +343,20 @@ def check_change(
     user_id: str | None = None,
     repo_path: str | None = None,
 ) -> dict[str, Any]:
-    """Check a proposed code change against active decisions, rejected options, and file history."""
+    """Check a planned code change against existing decisions, rejected options, and file history."""
     pid, _uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id, repo_path=repo_path)
     keywords = _extract_keywords(description)
 
     decisions = list_project_decisions(db, pid)
-    relevant_active = []
+    relevant = []
     matching_rejected = []
 
     for d in decisions:
         dec_tokens = _extract_keywords(f"{d.title} {d.description} {d.reason_text or ''}")
         overlap = sorted(keywords & dec_tokens)
 
-        if d.status == "active" and overlap:
-            relevant_active.append(
+        if overlap:
+            relevant.append(
                 {
                     "decision_id": str(d.decision_id),
                     "title": d.title,
@@ -395,14 +400,14 @@ def check_change(
                             "file_path": ch.file_path,
                             "decision_id": str(prov.decision.decision_id),
                             "decision_title": prov.decision.title,
-                            "decision_status": prov.decision.status,
+                            "decision_source": prov.decision.source,
                             "reason_text": prov.decision.reason_text,
                         }
                     )
 
     return {
         "project_id": str(pid),
-        "relevant_active_decisions": relevant_active,
+        "relevant_decisions": relevant,
         "matching_rejected_alternatives": matching_rejected,
         "file_decisions": file_decisions,
     }
@@ -518,8 +523,7 @@ def record_decision(
     """
     Stage a decision made by an AI coding agent and link the files it changed.
 
-    Strictly forces `status="proposed"` regardless of input: the developer
-    approves or rejects it in the DevTrace UI.
+    The decision is tagged source="agent" so the UI can tell it apart from imports.
     """
     pid, uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id, repo_path=repo_path)
     root = repo_root(repo_path) if repo_path else None
@@ -560,7 +564,7 @@ def record_decision(
             title=title,
             description=description,
             decision_type=decision_type,
-            status="proposed",  # Hardcoded invariant: MCP cannot auto-approve decisions
+            source="agent",
             reason_text=clean_reason,
             reason_source_type=source_type,
             reason_confidence=0.75 if clean_reason else None,
@@ -614,16 +618,111 @@ def record_decision(
     return {
         "decision_id": str(decision.decision_id),
         "project_id": str(pid),
-        "status": decision.status,
+        "source": decision.source,
         "interaction_id": str(interaction_id) if interaction_id else None,
         "alternatives": saved_alts,
         "files": files,
         "commits_synced": sync_stats,
         "message": (
-            "Decision staged as 'proposed' awaiting developer approval. "
-            "Pending files attach to their commit after you commit and call sync_commits."
+            "Decision recorded. Pending files attach to their commit after you commit and call sync_commits."
         ),
     }
+
+
+def _decision_in_project(db: Session, pid: UUID, decision_id: str) -> Decision:
+    """Load a decision and make sure it belongs to the resolved project."""
+    decision = get_decision(db, UUID(decision_id))
+    if decision is None or decision.project_id != pid:
+        raise ValueError("Decision not found in this project.")
+    return decision
+
+
+def update_decision(
+    db: Session,
+    *,
+    decision_id: str,
+    title: str | None = None,
+    description: str | None = None,
+    decision_type: str | None = None,
+    reason_text: str | None = None,
+    project_id: str | None = None,
+    user_id: str | None = None,
+    repo_path: str | None = None,
+) -> dict[str, Any]:
+    """Correct a decision that was already recorded or imported (any source)."""
+    pid, _uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id, repo_path=repo_path)
+    decision = _decision_in_project(db, pid, decision_id)
+    fields = {
+        "title": title,
+        "description": description,
+        "decision_type": decision_type,
+        "reason_text": reason_text,
+    }
+    changes = {k: v for k, v in fields.items() if v is not None}
+    if not changes:
+        raise ValueError("Provide at least one field to update.")
+    if "reason_text" in changes:
+        changes["reason_source_type"] = "EXPLICIT"
+    updated = update_decision_record(db, decision, DecisionUpdate(**changes))
+    return {
+        "decision_id": str(updated.decision_id),
+        "title": updated.title,
+        "description": updated.description,
+        "decision_type": updated.decision_type,
+        "reason_text": updated.reason_text,
+        "source": updated.source,
+    }
+
+
+def link_files(
+    db: Session,
+    *,
+    decision_id: str,
+    file_paths: list[str],
+    project_id: str | None = None,
+    user_id: str | None = None,
+    repo_path: str | None = None,
+) -> dict[str, Any]:
+    """Attach more files to an existing decision (same rules as record_decision)."""
+    pid, _uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id, repo_path=repo_path)
+    decision = _decision_in_project(db, pid, decision_id)
+    root = repo_root(repo_path) if repo_path else None
+    files = _link_files_to_decision(
+        db,
+        project_id=pid,
+        decision_id=decision.decision_id,
+        interaction_id=decision.interaction_id,
+        file_paths=file_paths,
+        root=root,
+    )
+    db.commit()
+    return {"decision_id": str(decision.decision_id), "files": files}
+
+
+def unlink_file(
+    db: Session,
+    *,
+    decision_id: str,
+    file_path: str,
+    project_id: str | None = None,
+    user_id: str | None = None,
+    repo_path: str | None = None,
+) -> dict[str, Any]:
+    """Remove a wrong file link from a decision. The file's history is kept."""
+    pid, _uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id, repo_path=repo_path)
+    decision = _decision_in_project(db, pid, decision_id)
+    root = repo_root(repo_path) if repo_path else None
+    cleaned = _relative_path(file_path, root)
+    changes = db.scalars(
+        select(CodeChange).where(CodeChange.project_id == pid, CodeChange.file_path == cleaned)
+    ).all()
+    unlinked = 0
+    for change in changes:
+        if db.get(CodeChangeDecision, (change.change_id, decision.decision_id)) is not None:
+            unlink_change_from_decision(db, change, decision.decision_id)
+            unlinked += 1
+    db.commit()
+    return {"decision_id": str(decision.decision_id), "file_path": cleaned, "changes_unlinked": unlinked}
 
 
 def sync_commits(
@@ -658,13 +757,13 @@ def project_status(
     project = db.get(Project, pid)
     user = db.get(User, uid)
     decisions = list_project_decisions(db, pid)
-    by_status: dict[str, int] = {}
+    by_source: dict[str, int] = {}
     for d in decisions:
-        by_status[d.status] = by_status.get(d.status, 0) + 1
+        by_source[d.source] = by_source.get(d.source, 0) + 1
     return {
         "project_id": str(pid),
         "project_name": project.project_name if project else None,
         "repository_url": project.repository_url if project else None,
         "user": user.email if user else None,
-        "decisions_by_status": by_status,
+        "decisions_by_source": by_source,
     }

@@ -80,7 +80,7 @@ def test_full_provenance_graph_query(db_session):
         title="Use Composite Foreign Keys for Project Isolation",
         description="Enforces at the database level that entities cannot cross projects.",
         decision_type="architecture",
-        status="active",
+        source="ai",
         reason_text="Composite FKs provide foolproof database-level isolation.",
         reason_source_type="EXPLICIT",
         reason_confidence=1.0,
@@ -220,7 +220,7 @@ def test_patch_and_filter_unattributed_changes(db_session):
         title="Refactor Legacy Module",
         description="Clean up old technical debt",
         decision_type="refactor",
-        status="active",
+        source="ai",
         reason_source_type="EXPLICIT",
     )
     db_session.add(decision)

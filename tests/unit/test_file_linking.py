@@ -81,7 +81,7 @@ def _decisions(db, project, cands):
     rows = []
     for cand in cands:
         d = Decision(project_id=project.project_id, title=cand.title, description=cand.title,
-                     decision_type="implementation", status="active")
+                     decision_type="implementation", source="ai")
         db.add(d)
         rows.append(d)
     db.commit()

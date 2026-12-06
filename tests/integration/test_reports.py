@@ -23,12 +23,8 @@ from app.services.provenance_service import list_project_code_changes
 
 
 def test_views_exist_and_queryable(db_session):
-    """Verify that both analytical views can be queried without error."""
-    # 1. active_decisions view
-    res = db_session.execute(text("SELECT * FROM active_decisions LIMIT 5;"))
-    assert res is not None
-
-    # 2. changes_missing_provenance view
+    """Verify that the analytical view can be queried without error."""
+    # changes_missing_provenance view
     res = db_session.execute(text("SELECT * FROM changes_missing_provenance LIMIT 5;"))
     assert res is not None
 
@@ -72,14 +68,14 @@ def test_report_7_ai_review_priority_scoped_by_project_id(db_session):
         title="Project A Auth Design",
         description="Shared file in A",
         decision_type="architecture",
-        status="active",
+        source="ai",
     )
     dec_b = Decision(
         project_id=proj_b.project_id,
         title="Project B Auth Design",
         description="Shared file in B",
         decision_type="architecture",
-        status="active",
+        source="ai",
     )
     db_session.add_all([dec_a, dec_b])
     db_session.flush()
@@ -184,7 +180,7 @@ def test_missing_provenance_or_vs_completely_unlinked_and_all_four_combinations(
         title="Combo Decision",
         description="Test decision",
         decision_type="architecture",
-        status="active",
+        source="ai",
     )
     db_session.add_all([inter, dec])
     db_session.flush()
@@ -256,7 +252,6 @@ def test_recursive_decision_lineage_query(db_session):
             SELECT
                 d.decision_id,
                 d.title,
-                d.status,
                 d.replaced_by_decision_id,
                 1 AS generation
             FROM decision d
@@ -267,7 +262,6 @@ def test_recursive_decision_lineage_query(db_session):
             SELECT
                 replacement.decision_id,
                 replacement.title,
-                replacement.status,
                 replacement.replaced_by_decision_id,
                 dl.generation + 1
             FROM decision replacement

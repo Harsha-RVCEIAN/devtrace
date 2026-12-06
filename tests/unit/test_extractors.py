@@ -86,7 +86,7 @@ def test_alternative_extraction():
 # 3. Decision Candidate Pipeline Tests
 # ---------------------------------------------------------------------------
 def test_candidate_decision_generation():
-    """Verify end-to-end candidate decision generation with status='proposed'."""
+    """Verify end-to-end candidate decision generation ."""
     prompt = "Should we use MongoDB or PostgreSQL for DevTrace?"
     response = (
         "We decided on PostgreSQL because composite foreign keys enforce "
@@ -96,7 +96,6 @@ def test_candidate_decision_generation():
     candidate = extract_candidate_decision(prompt, response)
 
     assert candidate is not None
-    assert candidate.status == "proposed"  # Must NEVER be auto-approved
     assert candidate.decision_type in ["architecture", "implementation"]
     assert candidate.reason_source_type == "EXPLICIT"
     assert candidate.reason_confidence >= 0.85

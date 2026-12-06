@@ -40,12 +40,8 @@ export function getGitHubLoginUrl() {
   return `${API_BASE}/auth/github/login`;
 }
 
-export function getGoogleLoginUrl() {
-  return `${API_BASE}/auth/google/login`;
-}
-
-export async function startOAuthLogin(provider) {
-  const url = provider === "google" ? getGoogleLoginUrl() : getGitHubLoginUrl();
+export async function startOAuthLogin() {
+  const url = getGitHubLoginUrl();
   const res = await fetch(url, {
     credentials: "include",
     redirect: "manual",
@@ -60,7 +56,7 @@ export async function startOAuthLogin(provider) {
   const detail =
     typeof data.detail === "string" && data.detail.trim()
       ? data.detail
-      : `${provider === "google" ? "Google" : "GitHub"} OAuth is currently unavailable (status ${res.status}).`;
+      : `GitHub OAuth is currently unavailable (status ${res.status}).`;
   const err = new Error(detail);
   err.status = res.status;
   throw err;

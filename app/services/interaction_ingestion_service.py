@@ -5,7 +5,7 @@ End-to-end transcript ingestion pipeline:
 1. Parse raw chat logs (JSON/ChatGPT/Antigravity JSONL/Markdown) or structured turns.
 2. Persist the AIInteraction row in PostgreSQL.
 3. Run the NLP extraction pipeline (rules, llm, or auto).
-4. Persist extracted decisions (active for explicit UI upload, proposed for MCP),
+4. Persist extracted decisions (tagged with the engine that produced them; MCP records are tagged 'agent'),
    alternatives, and evidence.
 5. Link decisions to the committed changes that implement them:
    - agent transcripts with tool-call edits -> app/services/file_linking_service.py
@@ -354,7 +354,8 @@ def ingest_and_stage_transcript(
 
     staged_pairs: list[tuple[Decision, CandidateDecision]] = []
     now = datetime.now(timezone.utc)
-    decision_status = "active" if payload.auto_approve else "proposed"
+    # "auto" can fall back to rules, so record the engine that actually ran.
+    decision_source = "ai" if extraction.engine_used == "llm" else "rules"
 
     for cand in extraction.candidates:
         decision = Decision(
@@ -363,7 +364,7 @@ def ingest_and_stage_transcript(
             title=cand.title[:250],
             description=cand.description,
             decision_type=cand.decision_type[:80],
-            status=decision_status,
+            source=decision_source,
             reason_text=cand.reason_text,
             reason_source_type=cand.reason_source_type,
             reason_confidence=cand.reason_confidence,
@@ -495,7 +496,6 @@ def ingest_transcript_batch(
                         turns=conv.turns,
                         commit_id=conv.commit_id,
                         auto_link=payload.auto_link,
-                        auto_approve=payload.auto_approve,
                     ),
                     None,
                 )
@@ -516,7 +516,6 @@ def ingest_transcript_batch(
                         engine=payload.engine,
                         turns=[TurnInput(prompt=p, response=r) for p, r in parsed.turns],
                         auto_link=payload.auto_link,
-                        auto_approve=payload.auto_approve,
                     ),
                     parsed,
                 )

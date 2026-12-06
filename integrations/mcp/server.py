@@ -3,7 +3,7 @@ integrations/mcp/server.py
 
 DevTrace MCP server (stdio) for coding agents such as Antigravity, Claude Code
 and Cursor. It lets the agent read the project's decision history before
-changing code, and record the decisions it makes (always as 'proposed') with
+changing code, and record the decisions it makes with
 the files it changed, so the provenance graph updates by itself.
 
 The project is found from the agent's workspace: pass repo_path (absolute path
@@ -28,7 +28,7 @@ INSTRUCTIONS = """DevTrace records WHY code exists: engineering decisions, rejec
 Always pass repo_path = the absolute path of the workspace you are editing.
 
 Before a non-trivial change:
-  - call check_change with a one-line description and the files you plan to touch, and respect active decisions and previously rejected alternatives it reports;
+  - call check_change with a one-line description and the files you plan to touch, and respect existing decisions and previously rejected alternatives it reports;
   - use why_does_this_exist when you need the history of a file.
 
 After you implement a decision (a choice of library/approach/architecture/data model/behaviour/UX rule that the user asked for or accepted), call record_decision ONCE per decision with:
@@ -38,7 +38,9 @@ After you implement a decision (a choice of library/approach/architecture/data m
   - alternatives: options considered, with selection_status selected/rejected/considered;
   - file_paths: every file you created or edited for this decision;
   - prompt: the user's request that led to it.
-Skip trivial edits (typos, formatting, renames). Decisions are stored as 'proposed' until the developer approves them.
+Skip trivial edits (typos, formatting, renames).
+
+Decisions already in DevTrace (imported from chats or recorded earlier) can be corrected: call list_decisions to find the decision_id, then update_decision to fix its title/description/reason, link_files to attach files it also covers, or unlink_file to remove a wrong file link.
 
 After you run `git commit`, call sync_commits so the files are attached to the commit."""
 
@@ -69,10 +71,10 @@ def why_does_this_exist(
         )
 
 
-@mcp.tool(description="List the project's active engineering decisions with alternatives and evidence.")
-def get_active_decisions(repo_path: str | None = None, project_id: str | None = None) -> dict[str, Any]:
+@mcp.tool(description="List the project's engineering decisions (id, source, alternatives, evidence).")
+def list_decisions(repo_path: str | None = None, project_id: str | None = None) -> dict[str, Any]:
     with SessionLocal() as db:
-        return mcp_tools.get_active_decisions(db, repo_path=repo_path, project_id=project_id)
+        return mcp_tools.list_decisions(db, repo_path=repo_path, project_id=project_id)
 
 
 @mcp.tool(description="Find previously rejected alternatives about a topic so they are not suggested again.")
@@ -89,7 +91,7 @@ def get_rejected_alternatives(
 
 @mcp.tool(
     description=(
-        "Before a non-trivial change: check a planned change against active decisions, "
+        "Before a non-trivial change: check a planned change against existing decisions, "
         "rejected alternatives and the decisions behind the files you will touch."
     )
 )
@@ -111,8 +113,7 @@ def check_change(
 
 @mcp.tool(
     description=(
-        "After implementing a decision: record it (status is always 'proposed' until the developer "
-        "approves) and link the files you created/edited for it. alternatives items look like "
+        "After implementing a decision: record it and link the files you created/edited for it. alternatives items look like "
         '{"description": "JWT", "selection_status": "rejected"}. Call once per decision.'
     )
 )
@@ -145,6 +146,55 @@ def record_decision(
             model_name=model_name,
             project_id=project_id,
             repo_path=repo_path,
+        )
+
+
+@mcp.tool(description="Correct an existing decision's title, description, type or reason. Get decision_id from list_decisions.")
+def update_decision(
+    decision_id: str,
+    title: str | None = None,
+    description: str | None = None,
+    decision_type: str | None = None,
+    reason_text: str | None = None,
+    repo_path: str | None = None,
+    project_id: str | None = None,
+) -> dict[str, Any]:
+    with SessionLocal() as db:
+        return mcp_tools.update_decision(
+            db,
+            decision_id=decision_id,
+            title=title,
+            description=description,
+            decision_type=decision_type,
+            reason_text=reason_text,
+            repo_path=repo_path,
+            project_id=project_id,
+        )
+
+
+@mcp.tool(description="Attach more files to an existing decision (committed files link to their commit, others stay pending).")
+def link_files(
+    decision_id: str,
+    file_paths: list[str],
+    repo_path: str | None = None,
+    project_id: str | None = None,
+) -> dict[str, Any]:
+    with SessionLocal() as db:
+        return mcp_tools.link_files(
+            db, decision_id=decision_id, file_paths=file_paths, repo_path=repo_path, project_id=project_id
+        )
+
+
+@mcp.tool(description="Remove a wrongly linked file from a decision. The file's commit history is kept.")
+def unlink_file(
+    decision_id: str,
+    file_path: str,
+    repo_path: str | None = None,
+    project_id: str | None = None,
+) -> dict[str, Any]:
+    with SessionLocal() as db:
+        return mcp_tools.unlink_file(
+            db, decision_id=decision_id, file_path=file_path, repo_path=repo_path, project_id=project_id
         )
 
 

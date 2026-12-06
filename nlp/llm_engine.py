@@ -547,7 +547,6 @@ class LLMEngine:
             reason_confidence=reason_conf,
             alternatives=sorted_alts,
             evidence=all_evidence,
-            status="proposed",
             project_id=project_id,
             interaction_id=interaction_id,
             file_edit_ids=file_ids,

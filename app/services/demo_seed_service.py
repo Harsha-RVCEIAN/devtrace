@@ -2,7 +2,7 @@
 app/services/demo_seed_service.py
 
 Seeds the realistic 'CampusCart (Test)' demo project (4 commits + 5 unlinked code changes)
-for newly created users so anyone logging in via GitHub/Google/email can immediately
+for newly created users so anyone logging in via GitHub/email can immediately
 test transcript ingestion and provenance linking (e.g. via scripts/campuscart_demo_chat.md).
 """
 
