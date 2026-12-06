@@ -2,7 +2,7 @@
 
 **Written for:** The AI agent / session taking over this conversation (and teammate handoff).
 **Repo:** `/home/adithya/scratch/DBMS_Lab`
-**Branch:** `main` at `02b9ae5`, with a large uncommitted working tree (everything in §2). Nothing from this session is committed yet.
+**Branch:** `main`. The 2026-12-06 work is committed locally (`58dda29` app, then the report commit); not pushed. `chat.md` (raw chat export) is intentionally untracked.
 **Live DB (Supabase):** migrated to `c3f1d2e4a5b6` (head) on 2026-12-06.
 
 ---
@@ -18,7 +18,7 @@ DevTrace is an engineering provenance system: users, OAuth accounts, projects, m
 
 ---
 
-## 2. What changed this session (2026-12-06, uncommitted)
+## 2. What changed on 2026-12-06
 
 ### Linking files to decisions (the main fix)
 - **Parser** (`integrations/ai/adapters/transcript_parser.py`, `base.py`): Antigravity JSONL now yields `file_edits` (`FileEdit(turn, path, tool, at, summary)`) from `write_file`/`write_to_file`/`edit_file`/`replace_file_content`/`multi_replace_file_content`, plus `turn_times`. Turns are built directly, so consecutive user messages no longer shift turn numbers. Markdown exports with `(ISO time)` prefixes get `turn_times`.
@@ -66,10 +66,12 @@ DevTrace is an engineering provenance system: users, OAuth accounts, projects, m
 
 ## 5. Next milestones
 
-1. The live `typing.code` project still holds the 15 decisions from the old import. Mark them rejected with a small DB script (the UI is read-only), then re-import `transcript_full.jsonl` with **Auto**.
-2. GitHub OAuth token is expired → GitHub sync fails until the user signs in with GitHub again. MCP `sync_commits` works without it.
-3. Commit this work (no AI co-author lines), then merge/rebase with `origin/harsha`. The two copied migrations are identical to theirs.
-4. Google OAuth, then deployment.
+1. Done 2026-12-06: the 15 old typing.code decisions were set to `rejected` and the chat was re-imported with Groq (21 decisions, 19/48 changes linked, 17/35 files). Imports from the UI use `auto_approve=true`, so imported decisions are `active`; MCP ones stay `proposed`.
+2. User to test MCP in Zed (new Antigravity thread → `project_status` → record a decision → commit → `sync_commits`).
+3. GitHub OAuth token is expired → GitHub sync fails until the user signs in with GitHub again. MCP `sync_commits` works without it.
+4. Merge with `origin/harsha` (see §8 for status).
+5. Google OAuth, then deployment.
+- Groq: one key is enough (typing.code import = 3 requests, ~10–12K tokens; limits 8K TPM / 200K TPD / 1K RPD per org). Rotation not implemented.
 
 ---
 
@@ -87,7 +89,7 @@ DevTrace is an engineering provenance system: users, OAuth accounts, projects, m
 ## 7. Lab Report (added 2026-12-03)
 
 - `report/content.py` is the single source of the report body (chapters 1–8). `report/build_latex.py` → `report/latex/report.tex` + `report/DevTrace_Report.pdf`; `report/build_docx.py` → `report/DevTrace_Report.docx`, which keeps the cover/certificate/TOC from `Report format.docx` and auto-fills the TOC page numbers.
-- Screenshots in `report/figures/` were captured from the running app against live Supabase (project `AdithyaP-72/typing.code`). `02_projects.png` is the user's own screenshot (taken before the GitHub token expired) — do not overwrite it. The appendix was trimmed to 6 snapshots (no Swagger/SQL/pytest/timeline). The report does not yet describe `code_change_decision` or the new graph views.
+- Screenshots in `report/figures/` were captured from the running app against live Supabase (project `AdithyaP-72/typing.code`). `02_projects.png` is the user's own screenshot (taken before the GitHub token expired) — do not overwrite it. Updated 2026-12-06: every table has a numbered caption above it (`("table", widths, header, rows, caption)`); new **Chapter 6 – Results and Discussion** (tests, extraction comparison on typing.code, MCP, graph, limitations); Conclusion is Chapter 7; **References** and **Appendix: Snapshots** are unnumbered (headings without `" – "`), appendix figures are numbered A1–A7 (tables there would be A1, A2…). `build_docx.py` rewrites the template's TOC rows (`update_toc_rows`). Schema chapter covers `code_change_decision` and `password_reset_token`. New screenshots 03–07 show the decision board, hover, map, map focus and import dialog (captured with a minted session cookie via Playwright in `/tmp/pwtool`). Old 03_graph_files/04b/05_decision_detail PNGs are unused and untracked.
 - DB drift: the `password_reset_token` table and the `completely_unlinked` column now have their migrations in this repo (copied from `origin/harsha`).
 
 **Page layout (updated 2026-12-04):** the page border appears only on the front matter (cover, certificate and TOC). It is 1.5 pt, inset 24 pt from the page edge: `set_page_borders()` in `build_docx.py`, `\ifpageborder` in `build_latex.py`. From Chapter 1 onward, pages have the header and footer with their rules and no border.
