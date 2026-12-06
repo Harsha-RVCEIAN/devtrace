@@ -6,7 +6,7 @@ export function ImportChatsModal({ projectId, onClose, onIngested }) {
   const [rawText, setRawText] = useState("");
   const [fileName, setFileName] = useState("");
   const [toolName, setToolName] = useState("AI Chat");
-  const [engine, setEngine] = useState("rules");
+  const [engine, setEngine] = useState("auto");
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState(null);
 
@@ -71,7 +71,12 @@ export function ImportChatsModal({ projectId, onClose, onIngested }) {
           <div>
             <h2 style={{ fontSize: "16px", fontWeight: 700 }}>Import AI Conversations</h2>
             <p style={{ fontSize: "12px", color: "var(--text-secondary)", marginTop: "2px" }}>
-              Upload an Antigravity <code>transcript.jsonl</code>, ChatGPT <code>conversations.json</code>, JSON array, or Markdown transcript—decisions are auto-extracted and linked to matching repository files.
+              Upload an Antigravity <code>transcript_full.jsonl</code>, ChatGPT <code>conversations.json</code>, JSON array, or Markdown transcript—decisions are auto-extracted and linked to matching repository files.
+            </p>
+            <p style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "6px" }}>
+              Antigravity keeps chats in <code>~/.gemini/antigravity/brain/&lt;chat-id&gt;/.system_generated/logs/</code>
+              {" "}(the CLI uses <code>antigravity-cli</code>). Prefer <code>transcript_full.jsonl</code>: it records every file the agent
+              edited, which gives the most accurate file links. Sync commits first so those edits can be matched to commits.
             </p>
           </div>
           <button
@@ -123,9 +128,9 @@ export function ImportChatsModal({ projectId, onClose, onIngested }) {
               onChange={(e) => setEngine(e.target.value)}
               style={{ padding: "6px 8px", borderRadius: "4px", border: "1px solid var(--border-subtle)", background: "var(--bg-app)", color: "var(--text-main)", fontSize: "12px" }}
             >
-              <option value="rules">Rules</option>
-              <option value="llm">LLM (Groq / Ollama)</option>
-              <option value="auto">Auto</option>
+              <option value="auto">Auto (LLM, rules if unavailable)</option>
+              <option value="llm">LLM only (Groq / Ollama)</option>
+              <option value="rules">Rules only (offline)</option>
             </select>
           </div>
         </div>

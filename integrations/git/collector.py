@@ -80,11 +80,11 @@ def collect_commit_metadata(
     # Query file changes: name-status and numstat
     # For initial commit or merge commits, diff against root or parent
     name_status = _run_git_command(
-        ["diff-tree", "-r", "--no-commit-id", "--name-status", commit_hash],
+        ["diff-tree", "-r", "--root", "--no-commit-id", "--name-status", commit_hash],
         repo_path,
     )
     numstat = _run_git_command(
-        ["diff-tree", "-r", "--no-commit-id", "--numstat", commit_hash],
+        ["diff-tree", "-r", "--root", "--no-commit-id", "--numstat", commit_hash],
         repo_path,
     )
 

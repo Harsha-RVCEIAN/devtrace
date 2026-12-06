@@ -7,8 +7,9 @@ End-to-end transcript ingestion pipeline:
 3. Run the NLP extraction pipeline (rules, llm, or auto).
 4. Persist extracted decisions (active for explicit UI upload, proposed for MCP),
    alternatives, and evidence.
-5. Auto-link matching unlinked CodeChange rows PER DECISION using turn-scoped
-   file mentions / Antigravity tool calls + BM25/IDF commit-message similarity fallback.
+5. Link decisions to the committed changes that implement them:
+   - agent transcripts with tool-call edits -> app/services/file_linking_service.py
+   - plain chat exports -> turn-scoped file mentions + BM25/IDF text fallback below.
 """
 
 from collections import Counter
@@ -17,7 +18,7 @@ import math
 from pathlib import PurePosixPath
 from uuid import UUID
 
-from sqlalchemy import desc, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.entities import (
@@ -30,8 +31,18 @@ from app.models.entities import (
 from app.schemas.ingestion import BatchIngestTranscriptRequest, IngestTranscriptRequest
 from app.schemas.interaction import InteractionCreate
 from app.schemas.nlp import TurnInput
+from app.services.decision_link_service import link_change_to_decision
+from app.services.file_linking_service import (
+    apply_link_proposals,
+    change_in_window,
+    conversation_time_window,
+    link_commits_made_during_turns,
+    load_change_index,
+    propose_links_from_edits,
+)
 from app.services.interaction_service import create_interaction
 from app.services.provenance_service import get_code_changes_provenance_bulk
+from integrations.ai.adapters.base import ParsedConversation
 from integrations.ai.adapters.transcript_parser import (
     extract_paths_from_text,
     parse_transcript,
@@ -218,42 +229,115 @@ def _match_changes_for_decision(
     return [item[3] for item in scored[:5]]
 
 
+def _parsed_from_payload(payload: IngestTranscriptRequest) -> ParsedConversation:
+    """Normalize either structured turns or raw text into a ParsedConversation."""
+    if payload.turns:
+        turns = [(t.prompt.strip(), t.response.strip()) for t in payload.turns]
+        return ParsedConversation(
+            tool_name=payload.tool_name,
+            model_name=payload.model_name,
+            turns=turns,
+            external_session_ref=payload.external_session_ref,
+        )
+    parsed = parse_transcript(
+        payload.raw_text or "",
+        tool_name=payload.tool_name,
+        model_name=payload.model_name,
+    )
+    if not parsed.external_session_ref:
+        parsed.external_session_ref = payload.external_session_ref
+    return parsed
+
+
+def _decided_at(cand: CandidateDecision, turn_times: dict, fallback: datetime) -> datetime:
+    """When the decision was made: the time of its first evidence turn, if the export has times."""
+    turns = sorted(ev.turn for ev in cand.evidence if ev.turn in turn_times)
+    return turn_times[turns[0]] if turns else fallback
+
+
+def _link_by_text_fallback(
+    db: Session,
+    *,
+    project_id: UUID,
+    interaction_id: UUID,
+    staged_pairs: list[tuple[Decision, CandidateDecision]],
+    parsed: ParsedConversation,
+) -> list[CodeChange]:
+    """
+    Link files for conversations without agent edit logs (ChatGPT / Markdown).
+
+    Uses prose file mentions per turn, then BM25 over file path + commit message,
+    restricted to changes committed during/after the conversation when timestamps exist.
+    """
+    all_changes, commits_by_id, _index = load_change_index(db, project_id)
+    window = conversation_time_window(parsed.turn_times)
+    unlinked = [
+        c for c in all_changes
+        if c.decision_id is None and change_in_window(c, commits_by_id, window)
+    ]
+    unlinked.sort(
+        key=lambda c: (
+            commits_by_id[c.commit_id].commit_time if c.commit_id in commits_by_id else c.changed_at
+        ),
+        reverse=True,
+    )
+    latest_by_path: dict[str, CodeChange] = {}
+    for ch in unlinked:
+        latest_by_path.setdefault(ch.file_path, ch)
+    latest_unlinked = list(latest_by_path.values())
+    if not latest_unlinked:
+        return []
+
+    df_counts: Counter[str] = Counter()
+    for ch in latest_unlinked:
+        cmsg = commits_by_id[ch.commit_id].message if ch.commit_id in commits_by_id else ""
+        df_counts.update(code_tokens(f"{ch.file_path} {cmsg}") - GENERIC_WORDS)
+    num_docs = max(len(latest_unlinked), 1)
+    idf = {tok: math.log((num_docs + 1) / (df + 0.5)) for tok, df in df_counts.items()}
+
+    turn_files = _build_turn_files_map(parsed.turns, parsed.turn_files)
+    claimed_ids: set[UUID] = set()
+    linked: list[CodeChange] = []
+    for dec, cand in staged_pairs:
+        matched = _match_changes_for_decision(
+            cand,
+            latest_unlinked=latest_unlinked,
+            commits_by_id=commits_by_id,
+            turn_files=turn_files,
+            idf=idf,
+            already_claimed_ids=claimed_ids,
+        )
+        conf = round(min(float(cand.confidence), 0.6), 2)
+        for ch in matched:
+            claimed_ids.add(ch.change_id)
+            link_change_to_decision(
+                db, ch, dec.decision_id,
+                origin="ai_inferred", confidence=conf, interaction_id=interaction_id,
+            )
+            linked.append(ch)
+    return linked
+
+
 def ingest_and_stage_transcript(
     db: Session,
     *,
     project_id: UUID,
     user_id: UUID,
     payload: IngestTranscriptRequest,
-    parser_turn_files: dict[int, list[str]] | None = None,
+    parsed: ParsedConversation | None = None,
 ) -> dict:
     """Parse, persist interaction, run NLP extraction, stage decisions, and auto-link changes."""
-    tool_name = payload.tool_name
-    model_name = payload.model_name
-    external_ref = payload.external_session_ref
-    turn_files_hint = parser_turn_files
-
-    if payload.turns:
-        turns = [(t.prompt.strip(), t.response.strip()) for t in payload.turns]
-    else:
-        parsed = parse_transcript(
-            payload.raw_text or "",
-            tool_name=tool_name,
-            model_name=model_name,
-        )
-        turns = parsed.turns
-        tool_name = parsed.tool_name or tool_name
-        model_name = parsed.model_name or model_name
-        external_ref = parsed.external_session_ref or external_ref
-        turn_files_hint = parsed.turn_files
+    parsed = parsed or _parsed_from_payload(payload)
+    turns = parsed.turns
 
     prompt_text, response_text = _format_turns_for_storage(turns)
     interaction = create_interaction(
         db=db,
         interaction_data=InteractionCreate(
             project_id=project_id,
-            tool_name=tool_name,
-            model_name=model_name or "unknown",
-            external_session_ref=external_ref,
+            tool_name=parsed.tool_name or payload.tool_name,
+            model_name=parsed.model_name or payload.model_name or "unknown",
+            external_session_ref=parsed.external_session_ref,
             prompt=prompt_text,
             response=response_text,
         ),
@@ -265,6 +349,7 @@ def ingest_and_stage_transcript(
         engine=payload.engine,
         project_id=project_id,
         interaction_id=interaction.interaction_id,
+        file_edits=parsed.file_edits,
     )
 
     staged_pairs: list[tuple[Decision, CandidateDecision]] = []
@@ -282,7 +367,7 @@ def ingest_and_stage_transcript(
             reason_text=cand.reason_text,
             reason_source_type=cand.reason_source_type,
             reason_confidence=cand.reason_confidence,
-            decided_at=now,
+            decided_at=_decided_at(cand, parsed.turn_times, now),
         )
         db.add(decision)
         db.flush()
@@ -308,26 +393,9 @@ def ingest_and_stage_transcript(
         staged_pairs.append((decision, cand))
 
     db.commit()
-    staged_ids = [d.decision_id for d, _ in staged_pairs]
-    loaded_by_id = (
-        {
-            row.decision_id: row
-            for row in db.scalars(
-                select(Decision).where(Decision.decision_id.in_(staged_ids))
-            ).all()
-        }
-        if staged_ids
-        else {}
-    )
-    staged_decisions = [loaded_by_id.get(d.decision_id, d) for d, _ in staged_pairs]
 
-    auto_linked_provenance = []
+    linked_changes: list[CodeChange] = []
     if payload.auto_link and staged_pairs:
-        base_stmt = select(CodeChange).where(
-            CodeChange.project_id == project_id,
-            CodeChange.decision_id.is_(None),
-            CodeChange.interaction_id.is_(None),
-        )
         if payload.commit_id is not None:
             commit_exists = db.scalar(
                 select(GitCommit).where(
@@ -337,71 +405,65 @@ def ingest_and_stage_transcript(
             )
             if commit_exists is None:
                 raise ValueError("Selected commit does not exist in this project.")
-            explicit_changes = list(db.scalars(base_stmt.where(CodeChange.commit_id == payload.commit_id)).all())
             first_dec, first_cand = staged_pairs[0]
             conf = round(min(float(first_cand.confidence), 0.85), 2)
-            for ch in explicit_changes:
-                ch.interaction_id = interaction.interaction_id
-                ch.decision_id = first_dec.decision_id
-                ch.origin = "ai_inferred"
-                ch.confidence = conf
-            if explicit_changes:
-                db.commit()
-                auto_linked_provenance = get_code_changes_provenance_bulk(db, explicit_changes)
-        else:
-            all_unlinked = list(
-                db.scalars(base_stmt.order_by(desc(CodeChange.changed_at), CodeChange.change_id)).all()
-            )
-            # Deduplicate to latest unlinked change per file_path
-            latest_by_path: dict[str, CodeChange] = {}
-            for ch in all_unlinked:
-                latest_by_path.setdefault(ch.file_path, ch)
-            latest_unlinked = list(latest_by_path.values())
-
-            commit_ids = {c.commit_id for c in latest_unlinked if c.commit_id is not None}
-            commits_by_id = (
-                {
-                    row.commit_id: row
-                    for row in db.scalars(select(GitCommit).where(GitCommit.commit_id.in_(commit_ids))).all()
-                }
-                if commit_ids
-                else {}
-            )
-
-            # Build IDF table across project's unlinked file + commit docs for BM25 fallback
-            df_counts: Counter[str] = Counter()
-            for ch in latest_unlinked:
-                cmsg = commits_by_id[ch.commit_id].message if ch.commit_id in commits_by_id else ""
-                doc_tokens = code_tokens(f"{ch.file_path} {cmsg}") - GENERIC_WORDS
-                df_counts.update(doc_tokens)
-            num_docs = max(len(latest_unlinked), 1)
-            idf = {tok: math.log((num_docs + 1) / (df + 0.5)) for tok, df in df_counts.items()}
-
-            turn_files = _build_turn_files_map(turns, turn_files_hint)
-            claimed_ids: set[UUID] = set()
-            linked_changes: list[CodeChange] = []
-
-            for dec, cand in staged_pairs:
-                matched = _match_changes_for_decision(
-                    cand,
-                    latest_unlinked=latest_unlinked,
-                    commits_by_id=commits_by_id,
-                    turn_files=turn_files,
-                    idf=idf,
-                    already_claimed_ids=claimed_ids,
+            for ch in db.scalars(
+                select(CodeChange).where(
+                    CodeChange.project_id == project_id,
+                    CodeChange.commit_id == payload.commit_id,
                 )
-                conf = round(min(float(cand.confidence), 0.85), 2)
-                for ch in matched:
-                    claimed_ids.add(ch.change_id)
-                    ch.interaction_id = interaction.interaction_id
-                    ch.decision_id = dec.decision_id
-                    ch.origin = "ai_inferred"
-                    ch.confidence = conf
-                    linked_changes.append(ch)
+            ).all():
+                link_change_to_decision(
+                    db, ch, first_dec.decision_id,
+                    origin="ai_inferred", confidence=conf,
+                    interaction_id=interaction.interaction_id,
+                )
+                linked_changes.append(ch)
+        elif parsed.file_edits:
+            candidates = [c for _, c in staged_pairs]
+            decisions = [d for d, _ in staged_pairs]
+            all_changes, commits_by_id, index = load_change_index(db, project_id)
+            proposals = propose_links_from_edits(candidates, parsed.file_edits)
+            linked_changes = apply_link_proposals(
+                db,
+                proposals=proposals,
+                decisions=decisions,
+                index=index,
+                interaction_id=interaction.interaction_id,
+            )
+            linked_changes += link_commits_made_during_turns(
+                db,
+                candidates=candidates,
+                decisions=decisions,
+                turn_times=parsed.turn_times,
+                all_changes=all_changes,
+                commits_by_id=commits_by_id,
+                already_linked={p.decision_index for p in proposals},
+                file_edits=parsed.file_edits,
+                index=index,
+                interaction_id=interaction.interaction_id,
+            )
+        else:
+            linked_changes = _link_by_text_fallback(
+                db,
+                project_id=project_id,
+                interaction_id=interaction.interaction_id,
+                staged_pairs=staged_pairs,
+                parsed=parsed,
+            )
+        # A change linked to several decisions appears once in the response.
+        linked_changes = list({c.change_id: c for c in linked_changes}.values())
+        if linked_changes:
+            db.commit()
 
-            if linked_changes:
-                db.commit()
-                auto_linked_provenance = get_code_changes_provenance_bulk(db, linked_changes)
+    staged_ids = [d.decision_id for d, _ in staged_pairs]
+    staged_decisions = (
+        list(db.scalars(select(Decision).where(Decision.decision_id.in_(staged_ids))).all())
+        if staged_ids
+        else []
+    )
+    order = {decision_id: i for i, decision_id in enumerate(staged_ids)}
+    staged_decisions.sort(key=lambda d: order[d.decision_id])
 
     return {
         "interaction_id": interaction.interaction_id,
@@ -409,7 +471,7 @@ def ingest_and_stage_transcript(
         "engine_used": extraction.engine_used,
         "warnings": extraction.warnings,
         "staged_decisions": staged_decisions,
-        "auto_linked_changes": auto_linked_provenance,
+        "auto_linked_changes": get_code_changes_provenance_bulk(db, linked_changes),
     }
 
 
@@ -420,7 +482,7 @@ def ingest_transcript_batch(
     payload: BatchIngestTranscriptRequest,
 ) -> dict:
     """Ingest multiple AI conversations (from raw export or structured list) in one request."""
-    items: list[tuple[IngestTranscriptRequest, dict[int, list[str]] | None]] = []
+    items: list[tuple[IngestTranscriptRequest, ParsedConversation | None]] = []
 
     if payload.conversations:
         for conv in payload.conversations:
@@ -456,7 +518,7 @@ def ingest_transcript_batch(
                         auto_link=payload.auto_link,
                         auto_approve=payload.auto_approve,
                     ),
-                    parsed.turn_files,
+                    parsed,
                 )
             )
 
@@ -465,13 +527,13 @@ def ingest_transcript_batch(
     all_warnings: list[str] = []
     engine_used = payload.engine
 
-    for item, turn_files in items:
+    for item, parsed in items:
         res = ingest_and_stage_transcript(
             db,
             project_id=payload.project_id,
             user_id=user_id,
             payload=item,
-            parser_turn_files=turn_files,
+            parsed=parsed,
         )
         engine_used = res["engine_used"]
         all_warnings.extend(res["warnings"])

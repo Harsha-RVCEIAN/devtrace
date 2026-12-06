@@ -8,6 +8,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import {
+  fetchActivityStamp,
   fetchCommits,
   fetchCodeChanges,
   fetchDecisions,
@@ -22,6 +23,8 @@ import { OriginBadge, fmtDateTime } from "../components/workspace/shared";
 
 const PAGE_SIZE = 100;
 const MAX_PAGES = 100;
+// How often to check whether a coding agent (MCP) or a teammate changed the graph.
+const POLL_MS = 8000;
 
 async function fetchAllPages(fetchPageFn, idKey, isCancelled) {
   const seen = new Set();
@@ -67,8 +70,12 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
   const hasGitHub = Boolean(currentUser?.linked_providers?.includes("github"));
   const canSync = hasGitHub && Boolean(project?.repository_url);
 
+  const lastStampRef = useRef(null);
+
   const refreshProjectData = async (isCancelled = () => false) => {
     const pid = project.project_id;
+    // Remember the stamp of the data we are about to load, so polling does not reload it again.
+    lastStampRef.current = await fetchActivityStamp(pid).catch(() => null);
     const [c, ch, d, tl] = await Promise.all([
       fetchAllPages(({ limit, offset }) => fetchCommits(pid, { limit, offset }), "commit_id", isCancelled),
       fetchAllPages(({ limit, offset }) => fetchCodeChanges(pid, { limit, offset }), "change_id", isCancelled),
@@ -98,6 +105,28 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
 
     return () => {
       cancelled = true;
+    };
+  }, [project?.project_id]);
+
+  // Live updates: poll a cheap fingerprint and reload only when it changes
+  // (e.g. the coding agent just recorded a decision over MCP).
+  useEffect(() => {
+    if (!project?.project_id) return;
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      if (document.hidden) return;
+      try {
+        const stamp = await fetchActivityStamp(project.project_id);
+        if (!cancelled && lastStampRef.current !== null && stamp !== lastStampRef.current) {
+          await refreshProjectData(() => cancelled);
+        }
+      } catch {
+        // Ignore transient polling errors; the next tick retries.
+      }
+    }, POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
     };
   }, [project?.project_id]);
 
@@ -149,12 +178,6 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
     }
   };
 
-  const handleChangeLinked = (updated) => {
-    setCodeChanges((prev) =>
-      prev.map((c) => (c.change_id === updated.change_id ? updated : c))
-    );
-  };
-
   const handleBatchIngested = async (res) => {
     setSyncStatus("done");
     setSyncMsg(
@@ -163,19 +186,22 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
     await refreshProjectData();
   };
 
-  const aiLinkedCount = codeChanges.filter(
-    (c) => c.origin === "ai_exact" || c.origin === "ai_inferred"
-  ).length;
-  const unlinkedCount = codeChanges.filter((c) => !c.decision && !c.interaction).length;
-
+  const filePaths = new Set(codeChanges.map((c) => c.file_path));
+  // A file counts as linked when at least one non-rejected decision explains it.
+  const linkedPaths = new Set(
+    codeChanges
+      .filter((c) => (c.linked_decisions || []).some((d) => d.status !== "rejected"))
+      .map((c) => c.file_path)
+  );
   const visibleDecisionsCount = decisions.filter((d) => d.status !== "rejected").length;
+  const proposedCount = decisions.filter((d) => d.status === "proposed").length;
 
   const metrics = [
     { label: "Commits", value: commits.length },
-    { label: "File Changes", value: codeChanges.length },
+    { label: "Files", value: filePaths.size },
     { label: "Decisions", value: visibleDecisionsCount },
-    { label: "AI-Linked", value: aiLinkedCount },
-    { label: "Unlinked", value: unlinkedCount },
+    { label: "Proposed", value: proposedCount },
+    { label: "Files linked", value: `${linkedPaths.size}/${filePaths.size}` },
   ];
 
   return (
@@ -206,12 +232,7 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
             Loading workspace graph...
           </div>
         ) : activeTab === "graph" ? (
-          <ProvenanceGraph
-            commits={commits}
-            codeChanges={codeChanges}
-            decisions={decisions}
-            onChangeLinked={handleChangeLinked}
-          />
+          <ProvenanceGraph codeChanges={codeChanges} decisions={decisions} />
         ) : (
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "18px", alignItems: "start" }}>
             <section style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: "8px", padding: "16px" }}>

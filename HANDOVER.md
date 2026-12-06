@@ -1,64 +1,93 @@
 # DevTrace (`DBMS_Lab`) — Session Handover
 
-**Written for:** The AI agent / session taking over this conversation (and teammate handoff).  
-**Repo:** `/home/adithya/scratch/DBMS_Lab`  
-**Branch:** `main` at `39d128c` (with uncommitted Supabase `DATABASE_URL`/SSL support + controlled MCP server `integrations/mcp/` in working tree).  
-**Untracked files:** `HANDOVER.md`, `scripts/demo_experiment8.py`, plus new files listed below.
+**Written for:** The AI agent / session taking over this conversation (and teammate handoff).
+**Repo:** `/home/adithya/scratch/DBMS_Lab`
+**Branch:** `main` at `02b9ae5`, with a large uncommitted working tree (everything in §2). Nothing from this session is committed yet.
+**Live DB (Supabase):** migrated to `c3f1d2e4a5b6` (head) on 2026-12-06.
 
 ---
 
 ## 1. Project Overview & Stack
 
-DevTrace is an engineering provenance system that tracks users, OAuth accounts, projects, memberships, AI interactions, architectural decisions, alternatives, supporting evidence, Git commits, and file-level code changes.
+DevTrace is an engineering provenance system: users, OAuth accounts, projects, memberships, AI interactions, decisions, alternatives, evidence, Git commits, file-level code changes, and the many-to-many links between changes and decisions.
 
-- **Backend:** FastAPI, Pydantic v2, SQLAlchemy 2.0 (`psycopg`), PostgreSQL 16 (local or Supabase), Alembic, `cryptography` (Fernet), `httpx`, `mcp` (`2.3.0`).
-- **Database Connection (`app/core/config.py`, `app/db/session.py`):**
-  - Supports `DATABASE_URL` (normalizes `postgres://`/`postgresql://` → `postgresql+psycopg://`, auto-adds `sslmode=require` for `.supabase.co`/`.supabase.com`, disables psycopg prepared statements on PgBouncer port `6543`), or falls back to local `DB_HOST`/`DB_PORT`/`DB_NAME`/`DB_USER`/`DB_PASSWORD`.
-- **MCP Server (`integrations/mcp/server.py`, `integrations/mcp/tools.py`):**
-  - Controlled `stdio` MCP server (`MCPServer` from `mcp.server.mcpserver`) exposing `why_does_this_exist`, `get_active_decisions`, `get_rejected_alternatives`, `check_change`, and `record_decision` (`status="proposed"` hardcoded). Enforces `ProjectMember` authorization on every call.
-- **Frontend (`frontend/`):** React + Vite + `@xyflow/react`. Flow is **Login → Projects → Graph Workspace**:
-  - `Login.jsx` — Vercel-style login (`Continue with GitHub` primary, `Continue with Google` secondary, muted Email/Password at bottom).
-  - `Projects.jsx` — Lists user's real DevTrace projects, supports importing owned/collaborator/public GitHub repos, manual commit sync, teammate invites, and opening `ProjectWorkspace`.
-  - `ProjectWorkspace.jsx` + `components/workspace/` (`WorkspaceHeader.jsx`, `ProvenanceGraph.jsx`, `ImportChatsModal.jsx`, `ProjectTimeline.jsx`, `shared.jsx`).
-- **NLP Pipeline & Transcript Ingestion (`nlp/`, `integrations/ai/`, `app/services/interaction_ingestion_service.py`):**
-  - `POST /interactions/ingest` and `POST /interactions/ingest-batch` parse ChatGPT/JSON/Markdown logs, extract decisions, auto-approve UI uploads (`status="active"`), and auto-link matching files as `ai_inferred`.
-- **Python Environment:** `.venv/bin/python`, `.venv/bin/pytest`, `.venv/bin/uvicorn`, `.venv/bin/alembic` (default backend port `8001`).
+- **Backend:** FastAPI, Pydantic v2, SQLAlchemy 2.0 (`psycopg`), PostgreSQL 16 (Supabase or local), Alembic, `httpx`, `mcp` 2.3.0. Python env: `.venv/bin/{python,pytest,uvicorn,alembic}`; backend port `8001`.
+- **Frontend (`frontend/`):** React + Vite + `@xyflow/react`. Login → Projects → Workspace.
+- **NLP (`nlp/`):** `rules` (deterministic), `llm` (Groq via `LLM_API_KEY`, or Ollama), `auto` (LLM, falls back to rules). The import modal and API now default to `auto`.
+- **MCP (`integrations/mcp/`):** stdio server, registered in Antigravity (see §4).
 
 ---
 
-## 2. Latest Changes Added (Uncommitted in Working Tree)
+## 2. What changed this session (2026-12-06, uncommitted)
 
-- **Supabase Cloud DB Support (`app/core/config.py`, `app/db/session.py`, `.env.example`):** Added `DATABASE_URL` + `DB_SSLMODE` settings and `build_database_url()` with automatic `sslmode=require` for Supabase and `prepare_threshold=None` for port `6543`.
-- **Controlled MCP Server (`integrations/mcp/__init__.py`, `integrations/mcp/tools.py`, `integrations/mcp/server.py`, `pyproject.toml`, `uv.lock`):** Installed `mcp==2.3.0` and implemented all 5 project-scoped MCP tools + unit tests (`tests/unit/test_mcp_tools.py`).
-- **Native Antigravity `.jsonl` & Heading Markdown Parsing (`integrations/ai/adapters/transcript_parser.py`, `ImportChatsModal.jsx`):** Added direct parsing of Antigravity `transcript.jsonl`/`transcript_full.jsonl` (`USER_INPUT`/`PLANNER_RESPONSE`) and colon-less `## User`/`## Assistant` Markdown (keeping `---` between turns as one conversation).
-- **Bulk Provenance Loading (`app/services/provenance_service.py`, `app/api/routes/code_changes.py`, `app/services/interaction_ingestion_service.py`, `ProjectWorkspace.jsx`):** Replaced N+1 per-change queries in `GET /projects/{id}/code-changes` and ingestion auto-linking with `get_code_changes_provenance_bulk()` (at most 5 `IN (...)` queries) and skipped redundant workspace refreshes when GitHub sync finds 0 new commits.
-- **Deterministic NLP + Turn-Scoped File Linking + Groq/LLM Chunking (`nlp/`, `integrations/ai/adapters/transcript_parser.py`, `app/services/interaction_ingestion_service.py`, `app/core/config.py`):**
-  - **Deterministic NLP (`rules` engine):** Added Issue-Position-Argument (IPA) discourse gating (`rule_engine.py`), stripped markdown tables/git commit echo lines/arrow progress lines/quoted illustrative examples (`transcript.py`), upgraded `clean_option_phrase` with verb/pronoun/determiner/contraction/number/UI-word rejection (`text_utils.py`), guarded `INLINE_CAUSAL` colon/dash matches (`rationale_extractor.py`), guarded checklist headers from turning into false `OptionSet`s (`alternative_extractor.py`), added contrastive (`instead_of_choice`, `x_instead_of_y`, `starting_with_or_prefer`, `use_with_explicit_rationale`) patterns (`decision_extractor.py`), and preserved more-specific option names across merges.
-  - **Turn-Scoped File Linking:** Extracted Antigravity `tool_calls` (`write_file`/`edit_file`/`replace_file_content`/`multi_replace_file_content`) and per-turn relative/file paths into `ParsedConversation.turn_files`, then matched unlinked `CodeChange`s per decision by exact evidence turns → `±1` neighbor turns (demoting `.md`/`.txt` docs vs code files) → BM25/IDF `file_path + commit.message` similarity (`shared >= 2`, `score >= 0.35`).
-  - **Chunked Cloud/Local LLM (`llm` engine):** Added sliding-window sentence chunking (`chunk_sentences=80`, `chunk_overlap=15`) with cross-chunk deduplication and OpenAI-compatible client (`LLM_API_URL`, default `https://api.groq.com/openai/v1`, `LLM_API_KEY`).
+### Linking files to decisions (the main fix)
+- **Parser** (`integrations/ai/adapters/transcript_parser.py`, `base.py`): Antigravity JSONL now yields `file_edits` (`FileEdit(turn, path, tool, at, summary)`) from `write_file`/`write_to_file`/`edit_file`/`replace_file_content`/`multi_replace_file_content`, plus `turn_times`. Turns are built directly, so consecutive user messages no longer shift turn numbers. Markdown exports with `(ISO time)` prefixes get `turn_times`.
+- **LLM engine** (`nlp/llm_engine.py`): real extraction prompt; the LLM writes a short specific `title` + `summary`; edits appear inline as `[F#] edited <path>` lines and the LLM cites `file_ids` per decision (`CandidateDecision.file_edit_ids`). Every citation is validated; rationale is still quoted from the transcript only.
+- **Linking service** (`app/services/file_linking_service.py`, new): an agent edit goes to the decision the LLM cited (or, deterministically, the unambiguous decision of that turn), then to the **first commit of that file at/after the edit time**. Commits made *during* a turn (agent ran `git commit` after shell edits) link to that turn's decision when the message matches, skipping files already explained by earlier agent edits. Chats without tool calls fall back to the old text matcher, restricted to commits made during/after the chat.
+- **Many-to-many links:** new table `code_change_decision` (migration `c3f1d2e4a5b6`, composite FKs, `ON DELETE RESTRICT`, backfilled). `code_change.decision_id` stays as the *primary* link. All link writes go through `app/services/decision_link_service.py`. API: `POST /changes/{id}/decisions`, `DELETE /changes/{id}/decisions/{decision_id}`; provenance responses include `linked_decisions`.
+- **Rules engine:** new `nlp/directive_extractor.py` catches developer directives ("keep it to lenient", "i dont want X") in turns where option-based rules found nothing. Precision over recall; Groq/`auto` is the recommended engine.
+- Decisions' `decided_at` now comes from the chat timestamp when available.
+
+### MCP for coding agents
+- Project resolved from `repo_path` (git `origin` remote → `Project.repository_url`), then env vars, then cwd.
+- `record_decision(..., file_paths, repo_path)`: syncs local commits first; links committed files directly; uncommitted files become **pending** `code_change` rows (`commit_id` NULL). `commit_service.ingest_commit_with_changes` attaches pending rows to the commit (no duplicates). Status always `proposed`.
+- New tools `sync_commits(repo_path)` (`app/services/local_git_sync_service.py`) and `project_status(repo_path)`.
+- Fixed `integrations/git/collector.py`: root commits were imported with zero files (`diff-tree` needs `--root`).
+
+### Frontend graph
+- `ProvenanceGraph.jsx` is now a container with two views and a shared toolbar (search, All/Active/Proposed, unlinked/rejected toggles):
+  - **Decisions board** (`DecisionBoard.jsx`): one card per decision with its files inside (grouped by folder, `×N` = file implements N decisions, hover highlights all cards sharing the file). No edges.
+  - **Map** (`ProvenanceMap.jsx`): folders → decisions with edges bundled per folder (count label), click to expand a folder, barycenter ordering + barycentric placement, hover/selection focus.
+- No inspector / approve-reject UI (removed on user request: the website is a read-only view of provenance, not a review tool). Clicking a Map node pins focus; the board is hover-only.
+- `graphModel.js`: pure model + ordering helpers.
+- Workspace polls `GET /projects/{id}/activity-stamp` every 8 s and reloads on change (MCP updates appear without refresh).
+
+### Migrations brought in from the teammate branch
+- Supabase was stamped `d1e4b7a2c9f0` (from `origin/harsha`). `c4f8a2d9e1b6` (password_reset_token) and `d1e4b7a2c9f0` (completely_unlinked) were copied verbatim from `origin/harsha` so the chain matches the live DB; the new migration follows them.
 
 ---
 
-## 3. Current Verification State
+## 3. Verification state
 
-- **Unit tests:** `.venv/bin/pytest -v tests/unit` → `50 passed, 1 skipped` (`test_live_ollama_extraction` skipped).
-- **Live Supabase Check:** `alembic current` → `b8e2f1a9c3d4 (head)`, `check_database_connection()` → `True`. Project `c19ffc82-5f72-46e3-ac09-07aa087b411f` cleaned (`0` junk decisions, `182` human code changes).
-
----
-
-## 4. Next Milestones
-
-1. **Test Re-Upload on Supabase (`rules` vs `groq`):** Re-upload exported `.jsonl` / `.md` chats using updated `rules` or Groq (`LLM_API_KEY`), and run `scripts/campuscart_demo_chat.md` against the auto-seeded `CampusCart (Test)` project.
-2. **Windows Teammate Onboarding:** Share `.env` securely out-of-band; teammate runs Windows setup in `README.md` (`pip install -e ".[dev]"`, `alembic upgrade head`, `uvicorn`, `frontend` Vite dev server), signs in with GitHub (which auto-seeds `CampusCart (Test)`), and tests with their own Groq key.
-3. **Test MCP Server live in IDE & Cloud Deployment:** Add `.mcp.json` / MCP client entry pointing to `.venv/bin/python -m integrations.mcp.server` (`.\.venv\Scripts\python.exe` on Windows), configure `GOOGLE_CLIENT_ID`/`SECRET`, and deploy Frontend + Backend.
+- `pytest tests` with `DEVTRACE_TEST_DATABASE_URL` pointing at local `devtrace_test_db` (migrated to head this session): **79 passed, 1 skipped** (live Ollama). New tests: `tests/unit/test_file_linking.py`, MCP end-to-end test in `tests/unit/test_mcp_tools.py`, directive test in `tests/unit/test_transcript_nlp.py`.
+- Real-data dry run (rolled back) on the typing.code Antigravity chat (`~/.gemini/antigravity/brain/fab92040-…/transcript_full.jsonl`): Groq → ~20 decisions with specific titles; files resolve to the right commits (e.g. turn-8 dashboard edits → `98ecf35`, Vercel KV → `api/progress.js@4fd848a`, formatting pass → problem files in `9b78a05`).
+- UI verified with Playwright against a seeded copy in `devtrace_test_db` (since cleared): board, hover highlight, map, MCP decision appearing live (~8 s).
+- MCP stdio handshake verified against live Supabase: 7 tools, `project_status` resolves `~/scratch/typing.code`.
 
 ---
 
-## 5. Constraints & User Preferences
+## 4. MCP in Antigravity (done on this machine)
+
+- `~/.gemini/config/mcp_config.json` has a `devtrace` stdio server (`.venv/bin/python -m integrations.mcp.server`, env `DEVTRACE_USER_EMAIL`, `PYTHONPATH`). Check with `agy mcp list`.
+- `~/.gemini/GEMINI.md` has a short rule: call `project_status`, `check_change` before changes, `record_decision` after, `sync_commits` after commits.
+- Restart the Antigravity agent in Zed to pick these up.
+
+---
+
+## 5. Next milestones
+
+1. The live `typing.code` project still holds the 15 decisions from the old import. Mark them rejected with a small DB script (the UI is read-only), then re-import `transcript_full.jsonl` with **Auto**.
+2. GitHub OAuth token is expired → GitHub sync fails until the user signs in with GitHub again. MCP `sync_commits` works without it.
+3. Commit this work (no AI co-author lines), then merge/rebase with `origin/harsha`. The two copied migrations are identical to theirs.
+4. Google OAuth, then deployment.
+
+---
+
+## 6. Constraints & User Preferences
 
 - Explain design choices and how files work underneath before/when creating them; ask for input on non-trivial decisions first.
 - Keep code logical, readable, and free of "vibe-coded" clever tricks.
 - Maintain DBMS invariants: automated/MCP extractions stay `status="proposed"`, composite FKs enforce project isolation, `ON DELETE RESTRICT` protects audit history, missing rationale stays `UNKNOWN`.
 - Do not mention AI co-authors in git commit messages.
 - Do not auto-push to remote unless asked.
-- Keep `HANDOVER.md` updated at the end of every session / major milestone so any new chat always has accurate, current context.
+- Keep `HANDOVER.md` updated at the end of every session / major milestone.
+
+---
+
+## 7. Lab Report (added 2026-12-03)
+
+- `report/content.py` is the single source of the report body (chapters 1–8). `report/build_latex.py` → `report/latex/report.tex` + `report/DevTrace_Report.pdf`; `report/build_docx.py` → `report/DevTrace_Report.docx`, which keeps the cover/certificate/TOC from `Report format.docx` and auto-fills the TOC page numbers.
+- Screenshots in `report/figures/` were captured from the running app against live Supabase (project `AdithyaP-72/typing.code`). `02_projects.png` is the user's own screenshot (taken before the GitHub token expired) — do not overwrite it. The appendix was trimmed to 6 snapshots (no Swagger/SQL/pytest/timeline). The report does not yet describe `code_change_decision` or the new graph views.
+- DB drift: the `password_reset_token` table and the `completely_unlinked` column now have their migrations in this repo (copied from `origin/harsha`).
+
+**Page layout (updated 2026-12-04):** the page border appears only on the front matter (cover, certificate and TOC). It is 1.5 pt, inset 24 pt from the page edge: `set_page_borders()` in `build_docx.py`, `\ifpageborder` in `build_latex.py`. From Chapter 1 onward, pages have the header and footer with their rules and no border.

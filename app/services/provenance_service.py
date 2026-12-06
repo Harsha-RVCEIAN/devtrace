@@ -25,8 +25,14 @@ from app.models.entities import (
     Evidence,
     GitCommit,
 )
+from app.services.decision_link_service import (
+    link_change_to_decision,
+    links_by_change,
+    unlink_change_from_decision,
+)
 from app.schemas.code_change import (
     AlternativeSummary,
+    LinkedDecisionSummary,
     CodeChangeProvenanceResponse,
     CodeChangeUpdate,
     CommitSummary,
@@ -48,6 +54,7 @@ def _build_provenance_response(
     decisions_by_id: dict[UUID, Decision],
     alts_by_decision: dict[UUID, list[Alternative]],
     ev_by_decision: dict[UUID, list[Evidence]],
+    links: list | None = None,
 ) -> CodeChangeProvenanceResponse:
     commit = commits_by_id.get(change.commit_id) if change.commit_id else None
     interaction = interactions_by_id.get(change.interaction_id) if change.interaction_id else None
@@ -86,7 +93,29 @@ def _build_provenance_response(
         commit=CommitSummary.model_validate(commit) if commit is not None else None,
         interaction=InteractionSummary.model_validate(interaction) if interaction is not None else None,
         decision=decision_summary,
+        linked_decisions=_linked_summaries(change, links or [], decisions_by_id),
     )
+
+
+def _linked_summaries(
+    change: CodeChange,
+    links: list,
+    decisions_by_id: dict[UUID, Decision],
+) -> list[LinkedDecisionSummary]:
+    summaries = [
+        LinkedDecisionSummary(
+            decision_id=link.decision_id,
+            title=decisions_by_id[link.decision_id].title,
+            status=decisions_by_id[link.decision_id].status,
+            origin=link.origin,
+            confidence=link.confidence,
+            is_primary=link.decision_id == change.decision_id,
+        )
+        for link in links
+        if link.decision_id in decisions_by_id
+    ]
+    summaries.sort(key=lambda s: (not s.is_primary, -(s.confidence or 0.0), s.title.lower()))
+    return summaries
 
 
 def get_code_changes_provenance_bulk(
@@ -102,7 +131,9 @@ def get_code_changes_provenance_bulk(
 
     commit_ids = {c.commit_id for c in changes if c.commit_id is not None}
     interaction_ids = {c.interaction_id for c in changes if c.interaction_id is not None}
+    link_map = links_by_change(db, {c.change_id for c in changes})
     decision_ids = {c.decision_id for c in changes if c.decision_id is not None}
+    decision_ids |= {link.decision_id for links in link_map.values() for link in links}
 
     commits_by_id: dict[UUID, GitCommit] = (
         {
@@ -156,6 +187,7 @@ def get_code_changes_provenance_bulk(
             decisions_by_id,
             alts_by_decision,
             ev_by_decision,
+            link_map.get(ch.change_id),
         )
         for ch in changes
     ]
@@ -215,8 +247,25 @@ def update_code_change_provenance(
             )
 
     try:
+        new_primary = changes.pop("decision_id", change.decision_id)
         for field, value in changes.items():
             setattr(change, field, value)
+
+        if new_primary != change.decision_id:
+            # PATCH decision_id replaces the primary link (manual relink from the UI).
+            old_primary = change.decision_id
+            if old_primary is not None:
+                unlink_change_from_decision(db, change, old_primary)
+            if new_primary is not None:
+                link_origin = changes.get("origin") or "human"
+                link_confidence = changes.get("confidence", 1.0)
+                link_change_to_decision(
+                    db, change, new_primary, origin=link_origin, confidence=link_confidence
+                )
+                # The PATCHed decision is primary even if another link was promoted above.
+                change.decision_id = new_primary
+                change.origin = link_origin
+                change.confidence = link_confidence
 
         db.flush()
         db.commit()

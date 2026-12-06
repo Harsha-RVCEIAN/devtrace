@@ -127,6 +127,11 @@ export async function linkDecisionToChange(changeId, decisionId) {
   });
 }
 
+export async function fetchActivityStamp(projectId) {
+  const res = await apiFetch(`/projects/${projectId}/activity-stamp`);
+  return res.stamp;
+}
+
 export async function fetchAlternatives(decisionId) {
   return apiFetch(`/decisions/${decisionId}/alternatives`);
 }

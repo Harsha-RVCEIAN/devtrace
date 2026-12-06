@@ -33,6 +33,7 @@ def extract_decisions(
     engine: Literal["rules", "llm", "auto"] = "rules",
     project_id: UUID | None = None,
     interaction_id: UUID | None = None,
+    file_edits: list | None = None,
 ) -> ExtractionResult:
     """
     Extract proposed candidate decisions from a multi-turn conversation.
@@ -43,6 +44,8 @@ def extract_decisions(
                 "auto" (try LLM with fallback to rules).
         project_id: Optional project context.
         interaction_id: Optional interaction context.
+        file_edits: Optional agent tool-call edits (objects with .turn/.path); the
+                    LLM engine cites them so decisions can be linked to files.
 
     Returns:
         ExtractionResult containing candidate decisions, engine used, sentences,
@@ -81,6 +84,7 @@ def extract_decisions(
             sentences,
             project_id=project_id,
             interaction_id=interaction_id,
+            file_edits=file_edits,
         )
         return ExtractionResult(
             candidates=candidates,
@@ -95,6 +99,7 @@ def extract_decisions(
             sentences,
             project_id=project_id,
             interaction_id=interaction_id,
+            file_edits=file_edits,
         )
         return ExtractionResult(
             candidates=candidates,

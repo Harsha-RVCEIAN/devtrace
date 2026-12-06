@@ -55,7 +55,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -327,3 +327,37 @@ def get_project_timeline(
     _require_project_membership(db, project_id, current_user.user_id)
     return timeline_service.get_project_timeline(db, project_id, limit=limit)
 
+
+
+@router.get(
+    "/{project_id}/activity-stamp",
+    summary="Cheap fingerprint of project graph data for client polling",
+)
+def get_project_activity_stamp(
+    project_id: UUID,
+    db: DatabaseSession,
+    current_user: CurrentUser,
+) -> dict[str, str]:
+    """
+    Return a short string that changes whenever decisions, decision statuses,
+    code changes, commits or decision links change. The workspace polls this
+    and reloads the graph only when it differs, so decisions recorded by a
+    coding agent over MCP appear without a manual refresh.
+    """
+    _require_project_membership(db, project_id, current_user.user_id)
+    row = db.execute(
+        text(
+            """
+            SELECT
+              (SELECT count(*) FROM git_commit WHERE project_id = :pid),
+              (SELECT count(*) FROM code_change WHERE project_id = :pid),
+              (SELECT count(*) FROM code_change WHERE project_id = :pid AND commit_id IS NULL),
+              (SELECT count(*) FROM code_change_decision WHERE project_id = :pid),
+              (SELECT coalesce(string_agg(status || ':' || n, ',' ORDER BY status), '')
+                 FROM (SELECT status, count(*) AS n FROM decision
+                       WHERE project_id = :pid GROUP BY status) s)
+            """
+        ),
+        {"pid": project_id},
+    ).one()
+    return {"stamp": "|".join(str(v) for v in row)}

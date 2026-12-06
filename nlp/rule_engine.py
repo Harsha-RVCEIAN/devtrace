@@ -24,6 +24,7 @@ from nlp.alternative_extractor import (
     find_status_mentions,
 )
 from nlp.decision_extractor import DecisionStatement, find_decision_statements
+from nlp.directive_extractor import find_directive_decisions
 from nlp.models import (
     Alternative,
     CandidateDecision,
@@ -60,6 +61,19 @@ TYPE_KEYWORDS = {
 }
 
 TYPE_PRIORITY = ["security", "architecture", "infrastructure", "refactor", "implementation"]
+
+
+def classify_text(text: str, default: str = "implementation") -> str:
+    """Decision type from domain keywords in free text (used for developer directives)."""
+    words = tokens(text)
+    scores = {
+        dtype: sum(1 for kw in keywords if kw in words or any(kw in w for w in words))
+        for dtype, keywords in TYPE_KEYWORDS.items()
+    }
+    best = max(scores.values())
+    if best == 0:
+        return default
+    return next(dtype for dtype in TYPE_PRIORITY if scores[dtype] == best)
 
 
 @dataclass
@@ -111,7 +125,7 @@ class RuleEngine:
         # 2. Extract declared decision statements
         statements = find_decision_statements(sentences, option_sets)
         if not statements:
-            return []
+            return self._with_directives([], sentences, project_id, interaction_id)
 
         # 3. Cluster statements into decisions
         drafts: list[_DecisionDraft] = []
@@ -295,6 +309,30 @@ class RuleEngine:
             )
             candidates.append(candidate)
 
+        return self._with_directives(candidates, sentences, project_id, interaction_id)
+
+    def _with_directives(
+        self,
+        candidates: list[CandidateDecision],
+        sentences: list[Sentence],
+        project_id: UUID | None,
+        interaction_id: UUID | None,
+    ) -> list[CandidateDecision]:
+        """
+        Add decisions the developer stated as directives to the agent ("keep it to
+        lenient", "i dont want X"). Option-based decisions are more precise, so
+        directives only fill turns where no option-based decision was found.
+        """
+        covered_turns = {ev.turn for c in candidates for ev in c.evidence}
+        for directive in find_directive_decisions(
+            sentences,
+            classify=classify_text,
+            project_id=project_id,
+            interaction_id=interaction_id,
+        ):
+            if directive.evidence[0].turn in covered_turns:
+                continue
+            candidates.append(directive)
         return candidates
 
     def _find_matching_draft(

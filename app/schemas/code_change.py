@@ -97,6 +97,25 @@ class CodeChangeUpdate(BaseModel):
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
+class LinkedDecisionSummary(BaseModel):
+    """One decision this change implements (from the code_change_decision link table)."""
+
+    decision_id: UUID
+    title: str
+    status: str
+    origin: CodeChangeOrigin
+    confidence: float | None = None
+    is_primary: bool = False
+
+
+class DecisionLinkCreate(BaseModel):
+    """Body for POST /changes/{change_id}/decisions."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    decision_id: UUID
+
+
 class CodeChangeProvenanceResponse(BaseModel):
     """
     The complete provenance graph of a code change.
@@ -122,3 +141,5 @@ class CodeChangeProvenanceResponse(BaseModel):
     commit: CommitSummary | None = None
     interaction: InteractionSummary | None = None
     decision: DecisionSummary | None = None
+    # Every decision linked to this change (primary first). Empty when unlinked.
+    linked_decisions: list[LinkedDecisionSummary] = []

@@ -1,6 +1,7 @@
 """Unit tests for Supabase DATABASE_URL normalization and controlled MCP tools."""
 
 from datetime import datetime, timezone
+from uuid import UUID
 from unittest.mock import patch
 
 import pytest
@@ -139,5 +140,70 @@ def test_mcp_tools_enforce_membership_and_proposed_status_and_unknown_provenance
             user_id=uid,
         )
         assert len(chk["matching_rejected_alternatives"]) == 1
+    finally:
+        db.close()
+
+
+def test_mcp_record_decision_links_committed_and_pending_files_then_sync_attaches(tmp_path, monkeypatch):
+    """Workspace -> project via git remote; pending files attach to their commit on sync."""
+    import subprocess
+
+    from sqlalchemy import select
+
+    from app.models.entities import CodeChange, CodeChangeDecision, Decision
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "user.email", "dev@example.com")
+    git("config", "user.name", "Dev")
+    git("remote", "add", "origin", "git@github.com:Owner/Repo.git")
+    (tmp_path / "a.py").write_text("print('a')\n")
+    git("add", "a.py")
+    git("commit", "-q", "-m", "feat: add a")
+
+    db = _make_db()
+    try:
+        user = User(name="Dev", email="dev@example.com")
+        proj = Project(project_name="Owner/Repo", repository_url="https://github.com/Owner/Repo")
+        db.add_all([user, proj])
+        db.flush()
+        db.add(ProjectMember(project_id=proj.project_id, user_id=user.user_id, role="owner"))
+        db.commit()
+        monkeypatch.setenv("DEVTRACE_USER_ID", str(user.user_id))
+        monkeypatch.delenv("DEVTRACE_PROJECT_ID", raising=False)
+
+        # Project resolves from the workspace's git remote (SSH form).
+        status = mcp_tools.project_status(db, repo_path=str(tmp_path))
+        assert status["project_id"] == str(proj.project_id)
+
+        (tmp_path / "b.py").write_text("print('b')\n")  # created by the agent, not committed yet
+        res = mcp_tools.record_decision(
+            db,
+            title="Split printing into two modules",
+            description="Keep a and b separate.",
+            file_paths=[str(tmp_path / "a.py"), "b.py"],
+            prompt="split it up please",
+            repo_path=str(tmp_path),
+        )
+        assert res["status"] == "proposed"
+        assert res["commits_synced"]["synced_commits"] == 1
+        assert {f["file_path"]: f["status"] for f in res["files"]} == {
+            "a.py": "linked_committed",
+            "b.py": "linked_pending_commit",
+        }
+
+        git("add", "b.py")
+        git("commit", "-q", "-m", "feat: add b")
+        sync = mcp_tools.sync_commits(db, repo_path=str(tmp_path))
+        assert sync["synced_commits"] == 1
+        assert sync["files_still_pending_commit"] == []
+
+        b_rows = db.scalars(select(CodeChange).where(CodeChange.file_path == "b.py")).all()
+        assert len(b_rows) == 1 and b_rows[0].commit_id is not None  # pending row was attached, not duplicated
+        decision = db.scalar(select(Decision).where(Decision.decision_id == UUID(res["decision_id"])))
+        links = db.scalars(select(CodeChangeDecision).where(CodeChangeDecision.decision_id == decision.decision_id)).all()
+        assert len(links) == 2
     finally:
         db.close()

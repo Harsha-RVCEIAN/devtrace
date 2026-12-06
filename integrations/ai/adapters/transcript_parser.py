@@ -5,11 +5,12 @@ Parses uploaded or pasted AI chat exports (JSON arrays, ChatGPT conversations.js
 Markdown/plain-text User:/Assistant: logs) into (prompt, response) turns.
 """
 
+from datetime import datetime, timezone
 import json
 import re
 from typing import Any
 
-from integrations.ai.adapters.base import ParsedConversation
+from integrations.ai.adapters.base import FileEdit, ParsedConversation
 
 
 _ROLE_LINE_RE = re.compile(
@@ -19,12 +20,16 @@ _ROLE_LINE_RE = re.compile(
 
 _USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
 _FILE_PATH_RE = re.compile(r"/?(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8}")
+# Antigravity tool calls that write to a file (read_file/view_file/run_command are ignored).
 _EDIT_TOOL_NAMES = {
     "write_file",
+    "write_to_file",
     "edit_file",
     "replace_file_content",
     "multi_replace_file_content",
 }
+_EDIT_SUMMARY_CHARS = 600
+_LEADING_TS_RE = re.compile(r"^\s*\((\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:?\d{2})?)\)\s*")
 
 _USER_ROLES = {"user", "developer", "human", "prompt", "you"}
 _ASSISTANT_ROLES = {"assistant", "ai", "chatgpt", "claude", "gemini", "model", "response"}
@@ -57,18 +62,78 @@ def _match_role_line(line: str) -> tuple[str, str] | None:
     return role, rest.strip()
 
 
+def _parse_timestamp(value: Any) -> datetime | None:
+    """Parse an ISO-8601 timestamp (``2026-10-31T13:50:06Z``) into an aware datetime."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _strip_leading_timestamp(text: str) -> tuple[str, datetime | None]:
+    """Remove a leading ``(2026-10-31T13:50:06Z)`` stamp that Markdown exports put on each message."""
+    match = _LEADING_TS_RE.match(text)
+    if not match:
+        return text, None
+    return text[match.end():].lstrip(), _parse_timestamp(match.group(1))
+
+
+def _edit_from_tool_call(tool_call: dict[str, Any], turn: int, at: datetime | None) -> FileEdit | None:
+    """Turn one Antigravity edit tool call into a FileEdit (None for non-edit tools)."""
+    name = tool_call.get("name")
+    if name not in _EDIT_TOOL_NAMES:
+        return None
+    args = tool_call.get("args") or {}
+    if not isinstance(args, dict):
+        return None
+    raw_path = str(args.get("Path") or args.get("TargetFile") or args.get("AbsolutePath") or "")
+    raw_path = raw_path.strip().strip('"')
+    if not raw_path:
+        return None
+
+    # What the agent said it was doing, followed by the start of what it wrote.
+    described = " ".join(
+        str(args[key]).strip()
+        for key in ("Description", "Instruction", "toolSummary")
+        if args.get(key)
+    )
+    written = " ".join(
+        str(args[key])
+        for key in ("Content", "CodeContent", "Replacement", "ReplacementContent", "ReplacementChunks")
+        if args.get(key)
+    )
+    summary = f"{described} {written[:_EDIT_SUMMARY_CHARS]}".strip()
+    return FileEdit(turn=turn, path=raw_path, tool=str(name), at=at, summary=summary)
+
+
 def _try_parse_antigravity_jsonl(raw_text: str, model_name: str | None) -> ParsedConversation | None:
-    """Parse Antigravity transcript.jsonl / transcript_full.jsonl logs directly."""
+    """
+    Parse Antigravity transcript.jsonl / transcript_full.jsonl logs directly.
+
+    Turns are built here (not via _pair_role_messages) so that the turn index used
+    for file edits always equals the turn index of the text: a new turn starts at
+    each USER_INPUT, and consecutive USER_INPUTs with no reply in between are
+    merged into one turn.
+    """
     lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
     if not lines or not lines[0].startswith("{"):
         return None
 
-    messages: list[tuple[str, str]] = []
-    # Track exact files edited by write_file/edit_file tool calls keyed by current user turn (1-based)
-    tool_files_by_turn: dict[int, list[str]] = {}
-    current_turn_idx = 0
+    prompts: list[list[str]] = []
+    responses: list[list[str]] = []
+    turn_times: dict[int, datetime] = {}
+    file_edits: list[FileEdit] = []
     detected_model = model_name
     saw_antigravity_row = False
+
+    def start_turn(at: datetime | None) -> None:
+        prompts.append([])
+        responses.append([])
+        if at is not None:
+            turn_times[len(prompts)] = at
 
     for ln in lines:
         try:
@@ -81,49 +146,60 @@ def _try_parse_antigravity_jsonl(raw_text: str, model_name: str | None) -> Parse
         row_type = row.get("type")
         if row_type in ("USER_INPUT", "PLANNER_RESPONSE", "GENERIC"):
             saw_antigravity_row = True
-        content = str(row.get("content") or "")
+        content = str(row.get("content") or "").strip()
+        at = _parse_timestamp(row.get("created_at"))
 
         if row_type == "USER_INPUT":
             m = _USER_REQ_RE.search(content)
-            user_text = m.group(1).strip() if m else content.strip()
-            if user_text:
-                current_turn_idx += 1
-                messages.append(("user", user_text))
+            user_text = m.group(1).strip() if m else content
+            if not user_text:
+                continue
+            # A second user message before any reply belongs to the same turn.
+            if not prompts or responses[-1]:
+                start_turn(at)
+            prompts[-1].append(user_text)
+
         elif row_type == "PLANNER_RESPONSE":
             if not detected_model and row.get("model"):
                 detected_model = str(row["model"])
-            # Extract file paths touched via tool_calls in this turn
-            for tc in row.get("tool_calls") or []:
-                if not isinstance(tc, dict):
-                    continue
-                if tc.get("name") in _EDIT_TOOL_NAMES:
-                    args = tc.get("args") or {}
-                    raw_path = str(args.get("Path") or args.get("TargetFile") or "").strip().strip('"')
-                    if raw_path and current_turn_idx > 0:
-                        raw_path = raw_path.lstrip("./")
-                        bucket = tool_files_by_turn.setdefault(current_turn_idx, [])
-                        if raw_path not in bucket:
-                            bucket.append(raw_path)
-            if content.strip():
-                messages.append(("assistant", content.strip()))
+            if not prompts:
+                start_turn(at)
+            if content:
+                responses[-1].append(content)
+            for tool_call in row.get("tool_calls") or []:
+                if isinstance(tool_call, dict):
+                    edit = _edit_from_tool_call(tool_call, len(prompts), at)
+                    if edit is not None:
+                        file_edits.append(edit)
 
-    if not saw_antigravity_row:
+    if not saw_antigravity_row or not prompts:
         return None
-    turns = _pair_role_messages(messages)
-    if not turns:
+
+    turns = [
+        ("\n\n".join(p).strip(), "\n\n".join(r).strip())
+        for p, r in zip(prompts, responses)
+    ]
+    if not any(p or r for p, r in turns):
         return None
+
+    turn_files: dict[int, list[str]] = {}
+    for edit in file_edits:
+        bucket = turn_files.setdefault(edit.turn, [])
+        if edit.path not in bucket:
+            bucket.append(edit.path)
     for idx, (p, r) in enumerate(turns, start=1):
-        prose_paths = extract_paths_from_text(f"{p}\n{r}")
-        if prose_paths:
-            bucket = tool_files_by_turn.setdefault(idx, [])
-            for path in prose_paths:
-                if path not in bucket:
-                    bucket.append(path)
+        for path in extract_paths_from_text(f"{p}\n{r}"):
+            bucket = turn_files.setdefault(idx, [])
+            if path not in bucket:
+                bucket.append(path)
+
     return ParsedConversation(
         tool_name="Antigravity",
         model_name=detected_model,
         turns=turns,
-        turn_files=tool_files_by_turn,
+        turn_files=turn_files,
+        file_edits=file_edits,
+        turn_times=turn_times,
     )
 
 
@@ -318,6 +394,15 @@ def parse_transcript(
 
     turns = _pair_role_messages(messages)
     if turns:
+        # Exports such as our Antigravity->Markdown script prefix each prompt with "(ISO time)".
+        turn_times: dict[int, datetime] = {}
+        stamped_turns: list[tuple[str, str]] = []
+        for idx, (p, r) in enumerate(turns, start=1):
+            p, at = _strip_leading_timestamp(p)
+            if at is not None:
+                turn_times[idx] = at
+            stamped_turns.append((p, r))
+        turns = stamped_turns
         turn_files = {
             idx: paths
             for idx, (p, r) in enumerate(turns, start=1)
@@ -328,6 +413,7 @@ def parse_transcript(
             model_name=model_name,
             turns=turns,
             turn_files=turn_files,
+            turn_times=turn_times,
         )
 
     # Fallback: treat raw text as a single developer note/prompt

@@ -250,3 +250,20 @@ def test_real_transcript_code_provenance_diff_matching():
 
     assert origin == "ai_inferred"
     assert confidence >= 0.85
+
+
+def test_rules_engine_extracts_developer_directives_to_coding_agent():
+    """Agent chats state decisions as directives, not 'X or Y?' choices."""
+    turns = [
+        ("i want a typing practice site for dsa solutions", "Sure. Strict or lenient typing mode?"),
+        ("typing mode default keep it to lenient. also i dont want unnecessary spaces like for (int i = 0; i < n; i++)",
+         "Done: lenient is the default and the snippets use compact spacing."),
+        ("gimme the script to make this a .md file", "Here it is."),
+        ("remove it.", "Removed."),
+    ]
+    titles = [c.title for c in extract_decisions(turns, engine="rules").candidates]
+    assert "Typing mode default: lenient" in titles
+    assert "Avoid unnecessary spaces" in titles
+    # Task requests and pronoun-only objects are not decisions.
+    assert not any("script" in t.lower() for t in titles)
+    assert not any(t.lower().startswith("remove") for t in titles)

@@ -6,8 +6,9 @@ Controlled, project-scoped tool implementations for the DevTrace MCP server.
 Safety invariants:
 1. No arbitrary SQL execution — all operations use validated SQLAlchemy service calls.
 2. Every call verifies ProjectMember(project_id, user_id) before reading or writing.
-3. Read-only by default; the only write tool (`record_decision`) always forces
-   `status="proposed"` so AI assistants can never self-approve decisions.
+3. Read-only by default. Writes: `record_decision` always forces
+   `status="proposed"` so AI assistants can never self-approve decisions, and
+   `sync_commits` only imports commits that exist in the user's own checkout.
 4. Missing provenance/rationale explicitly returns "UNKNOWN" instead of fabricating.
 """
 
@@ -33,7 +34,15 @@ from app.schemas.decision import DecisionCreate
 from app.schemas.interaction import InteractionCreate
 from app.services.alternative_service import create_alternative, list_decision_alternatives
 from app.services.decision_service import create_decision, list_project_decisions
+from app.services.decision_link_service import link_change_to_decision
 from app.services.interaction_service import create_interaction
+from app.services.local_git_sync_service import (
+    github_slug_from_remote,
+    path_status,
+    repo_root,
+    slug_from_repository_url,
+    sync_local_repo_commits,
+)
 from app.services.provenance_service import get_code_change_provenance
 
 
@@ -49,18 +58,7 @@ def _extract_keywords(text: str) -> set[str]:
     return {t for t in tokens if t not in _STOPWORDS}
 
 
-def resolve_authorized_context(
-    db: Session,
-    *,
-    project_id: str | None = None,
-    user_id: str | None = None,
-) -> tuple[UUID, UUID]:
-    """
-    Resolve (project_uuid, user_uuid) and enforce ProjectMember authorization.
-
-    Falls back to DEVTRACE_USER_ID / DEVTRACE_USER_EMAIL and DEVTRACE_PROJECT_ID /
-    DEVTRACE_PROJECT_NAME environment variables when omitted by the MCP caller.
-    """
+def _resolve_user(db: Session, user_id: str | None) -> User:
     raw_user = (user_id or os.getenv("DEVTRACE_USER_ID") or "").strip()
     user: User | None = None
     if raw_user:
@@ -73,20 +71,75 @@ def resolve_authorized_context(
         raw_email = (os.getenv("DEVTRACE_USER_EMAIL") or "").strip().lower()
         if raw_email:
             user = db.scalar(select(User).where(User.email == raw_email))
-
     if user is None:
         raise PermissionError(
             "Unauthenticated MCP context. Set DEVTRACE_USER_ID (or DEVTRACE_USER_EMAIL) or pass user_id."
         )
+    return user
 
-    raw_proj = (project_id or os.getenv("DEVTRACE_PROJECT_ID") or "").strip()
+
+def _project_for_repo(db: Session, user: User, repo_path: str) -> UUID | None:
+    """Find the user's project whose GitHub repository matches the checkout's origin remote."""
+    slug = github_slug_from_remote(repo_path)
+    if slug is None:
+        return None
+    projects = db.scalars(
+        select(Project)
+        .join(ProjectMember, ProjectMember.project_id == Project.project_id)
+        .where(ProjectMember.user_id == user.user_id)
+    ).all()
+    for project in projects:
+        if slug_from_repository_url(project.repository_url) == slug:
+            return project.project_id
+    return None
+
+
+def resolve_authorized_context(
+    db: Session,
+    *,
+    project_id: str | None = None,
+    user_id: str | None = None,
+    repo_path: str | None = None,
+) -> tuple[UUID, UUID]:
+    """
+    Resolve (project_uuid, user_uuid) and enforce ProjectMember authorization.
+
+    The user comes from user_id or DEVTRACE_USER_ID / DEVTRACE_USER_EMAIL.
+    The project is resolved in this order:
+        1. explicit project_id
+        2. repo_path (the agent's workspace): its GitHub origin remote is matched
+           against the repository_url of the user's projects
+        3. DEVTRACE_PROJECT_ID / DEVTRACE_PROJECT_NAME environment variables
+        4. the MCP server's current working directory, treated like repo_path
+    Membership is checked last, whichever way the project was found.
+    """
+    user = _resolve_user(db, user_id)
+
     project_uuid: UUID | None = None
+    raw_proj = (project_id or "").strip()
     if raw_proj:
         try:
             project_uuid = UUID(raw_proj)
         except ValueError as exc:
             raise PermissionError("Invalid project_id UUID.") from exc
-    else:
+
+    if project_uuid is None and repo_path:
+        project_uuid = _project_for_repo(db, user, repo_path)
+        if project_uuid is None:
+            raise PermissionError(
+                f"No DevTrace project of this user matches the git remote of {repo_path}. "
+                "Import the GitHub repository in DevTrace first, or pass project_id."
+            )
+
+    if project_uuid is None:
+        raw_env = (os.getenv("DEVTRACE_PROJECT_ID") or "").strip()
+        if raw_env:
+            try:
+                project_uuid = UUID(raw_env)
+            except ValueError as exc:
+                raise PermissionError("Invalid DEVTRACE_PROJECT_ID UUID.") from exc
+
+    if project_uuid is None:
         raw_name = (os.getenv("DEVTRACE_PROJECT_NAME") or "").strip()
         if raw_name:
             proj = db.scalar(
@@ -101,8 +154,12 @@ def resolve_authorized_context(
                 project_uuid = proj.project_id
 
     if project_uuid is None:
+        project_uuid = _project_for_repo(db, user, os.getcwd())
+
+    if project_uuid is None:
         raise PermissionError(
-            "No target project specified. Set DEVTRACE_PROJECT_ID (or DEVTRACE_PROJECT_NAME) or pass project_id."
+            "No target project. Pass repo_path (absolute path of the workspace), "
+            "or project_id, or set DEVTRACE_PROJECT_ID."
         )
 
     membership = db.scalar(
@@ -124,9 +181,10 @@ def why_does_this_exist(
     line: int | None = None,
     project_id: str | None = None,
     user_id: str | None = None,
+    repo_path: str | None = None,
 ) -> dict[str, Any]:
     """Trace why a file or line range exists via its commits, decisions, and AI interactions."""
-    pid, _uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id)
+    pid, _uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id, repo_path=repo_path)
     cleaned_path = file_path.strip().lstrip("./")
 
     changes = list(
@@ -194,9 +252,10 @@ def get_active_decisions(
     *,
     project_id: str | None = None,
     user_id: str | None = None,
+    repo_path: str | None = None,
 ) -> dict[str, Any]:
     """Return all active engineering decisions in the project with alternatives and evidence."""
-    pid, _uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id)
+    pid, _uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id, repo_path=repo_path)
     decisions = [
         d for d in list_project_decisions(db, pid) if d.status == "active"
     ]
@@ -237,9 +296,10 @@ def get_rejected_alternatives(
     topic: str,
     project_id: str | None = None,
     user_id: str | None = None,
+    repo_path: str | None = None,
 ) -> dict[str, Any]:
     """Search for rejected alternatives matching a topic along with the decision rationale."""
-    pid, _uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id)
+    pid, _uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id, repo_path=repo_path)
     keywords = _extract_keywords(topic) or {topic.strip().lower()}
 
     decisions = list_project_decisions(db, pid)
@@ -276,9 +336,10 @@ def check_change(
     file_paths: list[str] | None = None,
     project_id: str | None = None,
     user_id: str | None = None,
+    repo_path: str | None = None,
 ) -> dict[str, Any]:
     """Check a proposed code change against active decisions, rejected options, and file history."""
-    pid, _uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id)
+    pid, _uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id, repo_path=repo_path)
     keywords = _extract_keywords(description)
 
     decisions = list_project_decisions(db, pid)
@@ -347,6 +408,95 @@ def check_change(
     }
 
 
+def _relative_path(file_path: str, root: str | None) -> str:
+    """Repo-relative, forward-slash path. Absolute paths inside `root` are made relative."""
+    cleaned = file_path.strip().strip('"').replace("\\", "/")
+    if root and os.path.isabs(cleaned):
+        try:
+            rel = os.path.relpath(cleaned, root).replace("\\", "/")
+        except ValueError:
+            rel = cleaned
+        if not rel.startswith(".."):
+            cleaned = rel
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned
+
+
+def _link_files_to_decision(
+    db: Session,
+    *,
+    project_id: UUID,
+    decision_id: UUID,
+    interaction_id: UUID | None,
+    file_paths: list[str],
+    root: str | None,
+) -> list[dict[str, Any]]:
+    """
+    Link the files the agent changed to the decision.
+
+    - File already committed (clean in the working tree): link its latest
+      committed change.
+    - File still uncommitted (or no checkout available): link a *pending*
+      change (commit_id NULL). When the commit is synced later, commit
+      ingestion attaches that pending row to the commit.
+    """
+    results: list[dict[str, Any]] = []
+    for raw in file_paths:
+        path = _relative_path(raw, root)
+        if not path or path.startswith(".."):
+            results.append({"file_path": raw, "status": "skipped_outside_repo"})
+            continue
+
+        status = path_status(root, path) if root else "modified"
+        change: CodeChange | None = None
+        if status == "clean":
+            change = db.scalar(
+                select(CodeChange)
+                .where(
+                    CodeChange.project_id == project_id,
+                    CodeChange.file_path == path,
+                    CodeChange.commit_id.is_not(None),
+                )
+                .order_by(desc(CodeChange.changed_at))
+            )
+        if change is None:
+            change = db.scalar(
+                select(CodeChange).where(
+                    CodeChange.project_id == project_id,
+                    CodeChange.file_path == path,
+                    CodeChange.commit_id.is_(None),
+                )
+            )
+        if change is None:
+            change = CodeChange(
+                project_id=project_id,
+                commit_id=None,
+                file_path=path,
+                change_type="added" if status == "untracked" else "modified",
+                origin="ai_exact",
+                changed_at=datetime.now(timezone.utc),
+            )
+            db.add(change)
+            db.flush()
+
+        link_change_to_decision(
+            db,
+            change,
+            decision_id,
+            origin="ai_exact",
+            confidence=0.95,
+            interaction_id=interaction_id,
+        )
+        results.append(
+            {
+                "file_path": path,
+                "status": "linked_committed" if change.commit_id else "linked_pending_commit",
+            }
+        )
+    return results
+
+
 def record_decision(
     db: Session,
     *,
@@ -356,30 +506,41 @@ def record_decision(
     reason_text: str | None = None,
     reason_source_type: str = "INFERRED",
     alternatives: list[dict[str, str]] | None = None,
+    file_paths: list[str] | None = None,
     prompt: str | None = None,
     response: str | None = None,
     tool_name: str = "MCP Assistant",
     model_name: str = "mcp-agent",
     project_id: str | None = None,
     user_id: str | None = None,
+    repo_path: str | None = None,
 ) -> dict[str, Any]:
     """
-    Stage a candidate decision from an AI coding assistant for developer approval.
+    Stage a decision made by an AI coding agent and link the files it changed.
 
-    Strictly forces `status="proposed"` regardless of input.
+    Strictly forces `status="proposed"` regardless of input: the developer
+    approves or rejects it in the DevTrace UI.
     """
-    pid, uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id)
+    pid, uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id, repo_path=repo_path)
+    root = repo_root(repo_path) if repo_path else None
+
+    # Pull in commits the agent already made, so committed files link to real commits.
+    sync_stats = (
+        sync_local_repo_commits(db, project_id=pid, user_id=uid, repo_path=root)
+        if root
+        else None
+    )
 
     interaction_id: UUID | None = None
-    if prompt and response:
+    if prompt or response:
         interaction = create_interaction(
             db,
             InteractionCreate(
                 project_id=pid,
                 tool_name=tool_name,
                 model_name=model_name,
-                prompt=prompt,
-                response=response,
+                prompt=(prompt or "(not provided)").strip(),
+                response=(response or "(not provided)").strip(),
             ),
             user_id=uid,
         )
@@ -408,6 +569,16 @@ def record_decision(
         ),
     )
 
+    if prompt:
+        db.add(
+            Evidence(
+                decision_id=decision.decision_id,
+                evidence_type="mcp_user_request",
+                source_reference=prompt.strip()[:2000],
+            )
+        )
+        db.commit()
+
     saved_alts = []
     for alt in alternatives or []:
         desc_text = str(alt.get("description") or "").strip()
@@ -430,11 +601,70 @@ def record_decision(
             }
         )
 
+    files = _link_files_to_decision(
+        db,
+        project_id=pid,
+        decision_id=decision.decision_id,
+        interaction_id=interaction_id,
+        file_paths=file_paths or [],
+        root=root,
+    )
+    db.commit()
+
     return {
         "decision_id": str(decision.decision_id),
         "project_id": str(pid),
         "status": decision.status,
         "interaction_id": str(interaction_id) if interaction_id else None,
         "alternatives": saved_alts,
-        "message": "Decision staged as 'proposed' awaiting developer approval.",
+        "files": files,
+        "commits_synced": sync_stats,
+        "message": (
+            "Decision staged as 'proposed' awaiting developer approval. "
+            "Pending files attach to their commit after you commit and call sync_commits."
+        ),
+    }
+
+
+def sync_commits(
+    db: Session,
+    *,
+    repo_path: str,
+    limit: int = 30,
+    project_id: str | None = None,
+    user_id: str | None = None,
+) -> dict[str, Any]:
+    """Import recent local commits of the workspace into DevTrace (idempotent)."""
+    pid, uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id, repo_path=repo_path)
+    root = repo_root(repo_path)
+    if root is None:
+        raise ValueError(f"{repo_path} is not inside a git repository.")
+    stats = sync_local_repo_commits(db, project_id=pid, user_id=uid, repo_path=root, limit=limit)
+    pending = db.scalars(
+        select(CodeChange.file_path).where(CodeChange.project_id == pid, CodeChange.commit_id.is_(None))
+    ).all()
+    return {"project_id": str(pid), **stats, "files_still_pending_commit": sorted(set(pending))}
+
+
+def project_status(
+    db: Session,
+    *,
+    repo_path: str | None = None,
+    project_id: str | None = None,
+    user_id: str | None = None,
+) -> dict[str, Any]:
+    """Which DevTrace project and user this workspace maps to, with basic counts."""
+    pid, uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id, repo_path=repo_path)
+    project = db.get(Project, pid)
+    user = db.get(User, uid)
+    decisions = list_project_decisions(db, pid)
+    by_status: dict[str, int] = {}
+    for d in decisions:
+        by_status[d.status] = by_status.get(d.status, 0) + 1
+    return {
+        "project_id": str(pid),
+        "project_name": project.project_name if project else None,
+        "repository_url": project.repository_url if project else None,
+        "user": user.email if user else None,
+        "decisions_by_status": by_status,
     }

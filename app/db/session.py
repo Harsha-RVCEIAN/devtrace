@@ -67,6 +67,9 @@ def build_database_url() -> URL:
 DATABASE_URL = build_database_url()
 
 _connect_args: dict[str, object] = {}
+if "connect_timeout" not in DATABASE_URL.query:
+    # Fail fast instead of hanging minutes when a firewall drops port 5432/6543.
+    _connect_args["connect_timeout"] = 8
 if DATABASE_URL.port == 6543:
     # Supabase Transaction Pooler (PgBouncer) requires disabling psycopg prepared statements.
     _connect_args["prepare_threshold"] = None

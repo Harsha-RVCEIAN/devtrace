@@ -345,7 +345,25 @@ Stores file-level or line-range change metadata. Nullable links are
 intentional: - `commit_id` is null if the change is not yet committed. -
 `interaction_id` is null if no AI interaction is linked, for example for
 a human-written change. - `decision_id` is null if no decision has been
-recorded.
+recorded. It holds the change's *primary* decision; every link is in
+CODE_CHANGE_DECISION below.
+
+### 10. CODE_CHANGE_DECISION
+
+``` text
+CODE_CHANGE_DECISION(
+  change_id PK, decision_id PK,
+  project_id,                              -- (project_id, change_id)   FK -> CODE_CHANGE
+                                           -- (project_id, decision_id) FK -> DECISION
+  origin, confidence, linked_at
+)
+```
+
+Many-to-many link between code changes and decisions. One committed file
+change can implement several decisions (one `useTyping.js` commit can
+implement "lenient typing mode" and "auto-indent"), and one decision usually
+spans many files. Composite foreign keys keep both sides in the same project;
+`ON DELETE RESTRICT` protects audit history.
 
 ### Relationship summary
 
@@ -456,20 +474,37 @@ integration.
 
 ## MCP / AI Assistant Interface
 
-Compatible AI coding assistants may retrieve project history through
-named operations: - `why_does_this_exist(file, line)` -
-`get_active_decisions(project)` - `get_rejected_alternatives(topic)` -
-`check_change(description)` - `record_decision(...)` --- submit a
-candidate for approval.
+`integrations/mcp/server.py` is a stdio MCP server. One config entry works for
+every workspace: the agent passes `repo_path` (its workspace) and the server
+matches the checkout's GitHub `origin` remote to the user's DevTrace project.
 
-Safety rules: - Read-only retrieval by default. - No arbitrary SQL
-through the AI interface. - Named operations with validated
-parameters. - Project-scoped authorization for every request. - Human
-approval before a generated decision becomes an accepted record. -
-Return source references and uncertainty when available.
+| Tool | What it does |
+|---|---|
+| `project_status(repo_path)` | Which project/user the workspace maps to; decision counts. |
+| `check_change(description, file_paths)` | Active decisions, rejected alternatives and file history relevant to a planned change. |
+| `why_does_this_exist(file_path, line)` | Commits, decisions, rationale and chat behind a file. |
+| `get_active_decisions`, `get_rejected_alternatives(topic)` | Read the decision history. |
+| `record_decision(title, description, file_paths, reason_text, alternatives, prompt)` | Stage a decision (always `proposed`) and link the files the agent changed. Uncommitted files are stored as pending changes (`commit_id` NULL). |
+| `sync_commits(repo_path)` | Import the workspace's recent local commits; pending changes attach to their commit. |
 
-MCP support is an intended integration layer; actual availability
-depends on the compatible client and completed implementation.
+Safety rules: no arbitrary SQL; named operations with validated parameters;
+project membership checked on every call; decisions recorded by an agent are stored as
+`proposed` (the web UI is read-only and does not approve them); missing rationale stays
+`UNKNOWN`.
+
+### Antigravity setup
+
+```bash
+agy mcp add -e DEVTRACE_USER_EMAIL=<your DevTrace email> -e PYTHONPATH=<repo> \
+    devtrace <repo>/.venv/bin/python -- -m integrations.mcp.server
+```
+
+This writes `~/.gemini/config/mcp_config.json` (used by the Antigravity IDE, the
+`agy` CLI, and `agy` running inside Zed over ACP). Optionally add a rule to
+`~/.gemini/GEMINI.md` telling the agent to call `check_change` before and
+`record_decision` / `sync_commits` after its changes. On Windows use
+`<repo>\.venv\Scripts\python.exe`. The open workspace page in DevTrace polls
+`GET /projects/{id}/activity-stamp` and refreshes when the agent records something.
 
 ## Example Queries
 

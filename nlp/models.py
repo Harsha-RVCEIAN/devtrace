@@ -113,6 +113,9 @@ class CandidateDecision:
     status: str = "proposed"
     project_id: UUID | None = None
     interaction_id: UUID | None = None
+    # Indices into the conversation's agent file edits that the LLM said implement
+    # this decision (validated against the transcript). Empty for the rule engine.
+    file_edit_ids: list[int] = field(default_factory=list)
 
 
 @dataclass

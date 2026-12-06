@@ -16,7 +16,7 @@ class IngestTranscriptRequest(BaseModel):
     tool_name: str = Field(default="AI Chat", min_length=1, max_length=80)
     model_name: str | None = Field(default=None, max_length=120)
     external_session_ref: str | None = Field(default=None, max_length=255)
-    engine: Literal["rules", "llm", "auto"] = "rules"
+    engine: Literal["rules", "llm", "auto"] = "auto"
     turns: list[TurnInput] | None = None
     raw_text: str | None = None
     commit_id: UUID | None = None
@@ -54,7 +54,7 @@ class BatchIngestTranscriptRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     project_id: UUID
-    engine: Literal["rules", "llm", "auto"] = "rules"
+    engine: Literal["rules", "llm", "auto"] = "auto"
     tool_name: str = Field(default="AI Chat", min_length=1, max_length=80)
     model_name: str | None = Field(default=None, max_length=120)
     raw_text: str | None = None

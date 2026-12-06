@@ -15,9 +15,11 @@ The health endpoint checks the API process only; it does not verify PostgreSQL
 connectivity. Database connectivity is managed separately by the database layer.
 """
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.routing import _IncludedRouter
+from sqlalchemy.exc import OperationalError
 from starlette.routing import BaseRoute
 
 # Shared application configuration.
@@ -108,6 +110,19 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(OperationalError)
+def handle_db_operational_error(_request: Request, _exc: OperationalError) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": (
+                "Database unreachable or timed out. If you are on restricted/campus Wi-Fi "
+                "blocking port 5432, switch to a mobile hotspot/VPN or local PostgreSQL."
+            )
+        },
+    )
 
 
 

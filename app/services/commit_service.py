@@ -14,6 +14,7 @@ Architecture:
     API Route (HTTP validation) -> Commit Service (Transactions & Invariants) -> PostgreSQL
 """
 
+from datetime import timedelta, timezone
 from uuid import UUID
 
 from sqlalchemy import select
@@ -61,6 +62,42 @@ def _validate_provenance_references(
             )
 
 
+# A pending change recorded slightly after the commit (clock differences) still belongs to it.
+_PENDING_SKEW = timedelta(minutes=10)
+
+
+def _find_pending_change(
+    db: Session,
+    commit_data: CommitCreate,
+    change_item,
+) -> CodeChange | None:
+    """
+    The oldest uncommitted (commit_id IS NULL) change of the same file in the
+    project that was recorded before this commit was made.
+    """
+    if change_item.interaction_id is not None or change_item.decision_id is not None:
+        return None
+    commit_time = commit_data.commit_time
+    if commit_time.tzinfo is None:
+        commit_time = commit_time.replace(tzinfo=timezone.utc)
+    candidates = db.scalars(
+        select(CodeChange)
+        .where(
+            CodeChange.project_id == commit_data.project_id,
+            CodeChange.file_path == change_item.file_path,
+            CodeChange.commit_id.is_(None),
+        )
+        .order_by(CodeChange.changed_at)
+    ).all()
+    for pending in candidates:
+        recorded = pending.changed_at
+        if recorded.tzinfo is None:
+            recorded = recorded.replace(tzinfo=timezone.utc)
+        if recorded <= commit_time + _PENDING_SKEW:
+            return pending
+    return None
+
+
 def ingest_commit_with_changes(
     db: Session,
     commit_data: CommitCreate,
@@ -98,6 +135,21 @@ def ingest_commit_with_changes(
         # 2. Process each code change in the commit changeset
         created_changes: list[CodeChange] = []
         for change_item in commit_data.changes:
+            # A coding agent may already have recorded this file (via MCP) as a
+            # pending change linked to a decision. Attach that row to the commit
+            # instead of inserting a second, unlinked change for the same file.
+            pending = _find_pending_change(db, commit_data, change_item)
+            if pending is not None:
+                pending.commit_id = commit.commit_id
+                pending.change_type = change_item.change_type
+                pending.lines_added = change_item.lines_added
+                pending.lines_deleted = change_item.lines_deleted
+                pending.line_start = change_item.line_start
+                pending.line_end = change_item.line_end
+                pending.changed_at = commit_data.commit_time
+                created_changes.append(pending)
+                continue
+
             # Validate optional provenance links against the project
             _validate_provenance_references(
                 db=db,

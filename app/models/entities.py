@@ -3,7 +3,7 @@
 entities.py
 
 Purpose:
-    Define all nine relational entities in the DevTrace database.
+    Define all ten relational entities in the DevTrace database.
 
 Input:
     Shared SQLAlchemy Base metadata.
@@ -293,6 +293,11 @@ class CodeChange(Base):
             "origin IN ('ai_exact', 'ai_inferred', 'human')",
             name="ck_code_change_origin",
         ),
+        # Target for code_change_decision's composite (project_id, change_id) FK.
+        UniqueConstraint(
+            "project_id", "change_id",
+            name="uq_code_change_project_change",
+        ),
         CheckConstraint(
             "confidence IS NULL OR (confidence >= 0 AND confidence <= 1)",
             name="ck_code_change_confidence",
@@ -347,5 +352,55 @@ class CodeChange(Base):
     line_start: Mapped[int | None] = mapped_column(BigInteger)
     line_end: Mapped[int | None] = mapped_column(BigInteger)
     changed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class CodeChangeDecision(Base):
+    """
+    Many-to-many link between code changes and the decisions they implement.
+
+    One committed file change can implement several decisions (e.g. a single
+    initial commit of useTyping.js implements "lenient mode" and "auto-indent"),
+    and one decision usually spans many files. code_change.decision_id remains
+    the change's *primary* decision for existing reports; this table holds every
+    link, including the primary one.
+
+    Composite foreign keys keep both sides inside the same project, and
+    ON DELETE RESTRICT keeps audit history from silently disappearing.
+    """
+
+    __tablename__ = "code_change_decision"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "change_id"],
+            ["code_change.project_id", "code_change.change_id"],
+            name="fk_ccd_project_change",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["project_id", "decision_id"],
+            ["decision.project_id", "decision.decision_id"],
+            name="fk_ccd_project_decision",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(
+            "origin IN ('ai_exact', 'ai_inferred', 'human')",
+            name="ck_ccd_origin",
+        ),
+        CheckConstraint(
+            "confidence IS NULL OR (confidence >= 0 AND confidence <= 1)",
+            name="ck_ccd_confidence",
+        ),
+        Index("idx_ccd_decision_id", "decision_id"),
+    )
+
+    change_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    decision_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    # Who/what made the link: 'ai_exact' (agent edit or MCP), 'ai_inferred' (text match), 'human'.
+    origin: Mapped[str] = mapped_column(String(20), nullable=False)
+    confidence: Mapped[float | None] = mapped_column(Float)
+    linked_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
