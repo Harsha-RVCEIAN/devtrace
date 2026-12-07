@@ -7,14 +7,14 @@ Safety invariants:
 1. No arbitrary SQL execution — all operations use validated SQLAlchemy service calls.
 2. Every call verifies ProjectMember(project_id, user_id) before reading or writing.
 3. Writes are limited to the user's own projects: `record_decision` (tagged
-   source="agent"), `update_decision`, `link_files` / `unlink_file`, and
-   `sync_commits`, which only imports commits that exist in the user's checkout.
+   source="agent"), `update_decision`, `delete_decision`, `link_files` /
+   `unlink_file`, and `sync_commits`, which only imports commits that exist in
+   the user's checkout.
 4. Missing provenance/rationale explicitly returns "UNKNOWN" instead of fabricating.
 """
 
 from datetime import datetime, timezone
 import os
-import re
 from typing import Any
 from uuid import UUID
 
@@ -34,8 +34,10 @@ from app.models.entities import (
 from app.schemas.decision import DecisionCreate, DecisionUpdate
 from app.schemas.interaction import InteractionCreate
 from app.services.alternative_service import create_alternative, list_decision_alternatives
+from app.services.decision_search_service import DecisionDoc, SearchHit, find_duplicates, load_docs, rank, tokenize
 from app.services.decision_service import (
     create_decision,
+    delete_decision as delete_decision_record,
     get_decision,
     list_project_decisions,
     update_decision as update_decision_record,
@@ -50,18 +52,6 @@ from app.services.local_git_sync_service import (
     sync_local_repo_commits,
 )
 from app.services.provenance_service import get_code_change_provenance
-
-
-_STOPWORDS = {
-    "the", "and", "for", "with", "that", "this", "from", "into", "when", "what",
-    "should", "could", "would", "have", "been", "were", "will", "use", "using",
-    "change", "update", "add", "remove", "file", "files", "code", "make",
-}
-
-
-def _extract_keywords(text: str) -> set[str]:
-    tokens = re.findall(r"[a-z0-9_.-]{3,}", text.lower())
-    return {t for t in tokens if t not in _STOPWORDS}
 
 
 def _resolve_user(db: Session, user_id: str | None) -> User:
@@ -253,46 +243,127 @@ def why_does_this_exist(
     }
 
 
+def _hit_summary(hit: SearchHit, query_terms: set[str] | None = None) -> dict[str, Any]:
+    """Compact view of one search hit: enough for the agent to act without another call."""
+    d = hit.doc.decision
+    out: dict[str, Any] = {
+        "decision_id": str(d.decision_id),
+        "title": d.title,
+        "source": d.source,
+        "reason_text": d.reason_text,
+        "decided_at": d.decided_at.isoformat() if d.decided_at else None,
+        "score": round(hit.score, 2),
+        "matched_terms": hit.matched_terms,
+    }
+    if hit.matched_files:
+        out["matched_files"] = hit.matched_files
+    rejected = [a.description for a in hit.doc.alternatives if a.selection_status == "rejected"]
+    if rejected:
+        out["rejected_alternatives"] = rejected
+    if hit.doc.file_paths:
+        out["files"] = sorted(hit.doc.file_paths)[:10]
+    return out
+
+
+def _rejected_matches(
+    docs: list[DecisionDoc], query: str, hit_ids: set[UUID]
+) -> list[dict[str, Any]]:
+    """
+    Rejected alternatives the query is about to bring back.
+
+    An alternative matches when most of its words appear in the query (so the
+    short alternative "MongoDB" matches "switch to MongoDB", but "passwords or
+    keys" does not match "key sounds"), or when its decision is itself a top hit
+    and shares a word with the query.
+    """
+    q_terms = set(tokenize(query))
+    out = []
+    for doc in docs:
+        for alt in doc.alternatives:
+            if alt.selection_status != "rejected":
+                continue
+            alt_terms = set(tokenize(alt.description))
+            overlap = q_terms & alt_terms
+            if not overlap:
+                continue
+            if len(overlap) / len(alt_terms) > 0.5 or doc.decision.decision_id in hit_ids:
+                out.append(
+                    {
+                        "rejected_alternative": alt.description,
+                        "decision_id": str(doc.decision.decision_id),
+                        "decision_title": doc.decision.title,
+                        "decision_source": doc.decision.source,
+                        "reason_text": doc.decision.reason_text,
+                        "reason_source_type": doc.decision.reason_source_type,
+                        "matched_terms": sorted(overlap),
+                    }
+                )
+    return out
+
+
 def list_decisions(
     db: Session,
     *,
+    include_evidence: bool = False,
     project_id: str | None = None,
     user_id: str | None = None,
     repo_path: str | None = None,
 ) -> dict[str, Any]:
-    """Return all engineering decisions in the project with alternatives and evidence."""
+    """Return all engineering decisions in the project (newest first) with alternatives and files."""
     pid, _uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id, repo_path=repo_path)
-    decisions = list_project_decisions(db, pid)
+    docs = load_docs(db, pid)
+
+    evidence: dict[UUID, list[Evidence]] = {}
+    if include_evidence and docs:
+        for ev in db.scalars(
+            select(Evidence).where(Evidence.decision_id.in_([d.decision.decision_id for d in docs]))
+        ).all():
+            evidence.setdefault(ev.decision_id, []).append(ev)
 
     output = []
-    for d in decisions:
-        alts = list_decision_alternatives(db, d.decision_id)
-        ev_rows = list(
-            db.scalars(select(Evidence).where(Evidence.decision_id == d.decision_id)).all()
-        )
-        output.append(
-            {
-                "decision_id": str(d.decision_id),
-                "title": d.title,
-                "description": d.description,
-                "decision_type": d.decision_type,
-                "source": d.source,
-                "reason_text": d.reason_text,
-                "reason_source_type": d.reason_source_type,
-                "reason_confidence": d.reason_confidence,
-                "decided_at": d.decided_at.isoformat() if d.decided_at else None,
-                "alternatives": [
-                    {"description": a.description, "selection_status": a.selection_status}
-                    for a in alts
-                ],
-                "evidence": [
-                    {"evidence_type": e.evidence_type, "source_reference": e.source_reference}
-                    for e in ev_rows
-                ],
-            }
-        )
+    for doc in docs:
+        d = doc.decision
+        item: dict[str, Any] = {
+            "decision_id": str(d.decision_id),
+            "title": d.title,
+            "description": d.description,
+            "decision_type": d.decision_type,
+            "source": d.source,
+            "reason_text": d.reason_text,
+            "reason_source_type": d.reason_source_type,
+            "decided_at": d.decided_at.isoformat() if d.decided_at else None,
+            "alternatives": [
+                {"description": a.description, "selection_status": a.selection_status}
+                for a in doc.alternatives
+            ],
+            "files": sorted(doc.file_paths),
+        }
+        if include_evidence:
+            item["evidence"] = [
+                {"evidence_type": e.evidence_type, "source_reference": e.source_reference}
+                for e in evidence.get(d.decision_id, [])
+            ]
+        output.append(item)
 
-    return {"project_id": str(pid), "decisions": output}
+    return {"project_id": str(pid), "count": len(output), "decisions": output}
+
+
+def search_decisions(
+    db: Session,
+    *,
+    query: str,
+    file_paths: list[str] | None = None,
+    limit: int = 5,
+    project_id: str | None = None,
+    user_id: str | None = None,
+    repo_path: str | None = None,
+) -> dict[str, Any]:
+    """Ranked search over decisions (titles, reasons, alternatives, linked file names)."""
+    pid, _uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id, repo_path=repo_path)
+    root = repo_root(repo_path) if repo_path else None
+    rel_paths = [_relative_path(p, root) for p in file_paths or []]
+    hits = rank(load_docs(db, pid), query, file_paths=rel_paths, limit=limit)
+    return {"project_id": str(pid), "query": query, "results": [_hit_summary(h) for h in hits]}
 
 
 def get_rejected_alternatives(
@@ -305,33 +376,20 @@ def get_rejected_alternatives(
 ) -> dict[str, Any]:
     """Search for rejected alternatives matching a topic along with the decision rationale."""
     pid, _uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id, repo_path=repo_path)
-    keywords = _extract_keywords(topic) or {topic.strip().lower()}
+    docs = load_docs(db, pid)
+    hit_ids = {h.doc.decision.decision_id for h in rank(docs, topic, limit=5)}
+    return {"project_id": str(pid), "topic": topic, "rejected_alternatives": _rejected_matches(docs, topic, hit_ids)}
 
-    decisions = list_project_decisions(db, pid)
-    matches = []
 
-    for d in decisions:
-        alts = list_decision_alternatives(db, d.decision_id)
-        rejected = [a for a in alts if a.selection_status == "rejected"]
-        if not rejected:
-            continue
-
-        dec_text = f"{d.title} {d.description} {d.reason_text or ''}".lower()
-        for alt in rejected:
-            alt_text = alt.description.lower()
-            if any(kw in alt_text or kw in dec_text for kw in keywords):
-                matches.append(
-                    {
-                        "rejected_alternative": alt.description,
-                        "decision_id": str(d.decision_id),
-                        "decision_title": d.title,
-                        "decision_source": d.source,
-                        "reason_text": d.reason_text,
-                        "reason_source_type": d.reason_source_type,
-                    }
-                )
-
-    return {"project_id": str(pid), "topic": topic, "rejected_alternatives": matches}
+def _auto_sync(db: Session, pid: UUID, uid: UUID, root: str | None) -> dict | None:
+    """Import new local commits so pending files attach without a separate sync_commits call."""
+    if not root:
+        return None
+    try:
+        return sync_local_repo_commits(db, project_id=pid, user_id=uid, repo_path=root)
+    except Exception as exc:  # never block a read on a sync problem
+        db.rollback()
+        return {"error": str(exc)}
 
 
 def check_change(
@@ -339,78 +397,50 @@ def check_change(
     *,
     description: str,
     file_paths: list[str] | None = None,
+    limit: int = 5,
     project_id: str | None = None,
     user_id: str | None = None,
     repo_path: str | None = None,
 ) -> dict[str, Any]:
-    """Check a planned code change against existing decisions, rejected options, and file history."""
-    pid, _uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id, repo_path=repo_path)
-    keywords = _extract_keywords(description)
+    """
+    Check a planned code change against existing decisions, rejected options, and file history.
 
-    decisions = list_project_decisions(db, pid)
-    relevant = []
-    matching_rejected = []
+    Also imports new local commits first, so agents do not need to call sync_commits.
+    """
+    pid, uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id, repo_path=repo_path)
+    root = repo_root(repo_path) if repo_path else None
+    sync_stats = _auto_sync(db, pid, uid, root)
 
-    for d in decisions:
-        dec_tokens = _extract_keywords(f"{d.title} {d.description} {d.reason_text or ''}")
-        overlap = sorted(keywords & dec_tokens)
+    docs = load_docs(db, pid)
+    rel_paths = [_relative_path(p, root) for p in file_paths or []]
+    hits = rank(docs, description, file_paths=rel_paths, limit=limit)
+    hit_ids = {h.doc.decision.decision_id for h in hits}
 
-        if overlap:
-            relevant.append(
-                {
-                    "decision_id": str(d.decision_id),
-                    "title": d.title,
-                    "reason_text": d.reason_text,
-                    "matched_keywords": overlap,
-                }
-            )
+    file_decisions = [
+        {
+            "file_path": path,
+            "decision_id": str(h.doc.decision.decision_id),
+            "decision_title": h.doc.decision.title,
+            "decision_source": h.doc.decision.source,
+            "reason_text": h.doc.decision.reason_text,
+        }
+        for h in hits
+        for path in h.matched_files
+    ]
+    rejected = _rejected_matches(docs, description, hit_ids)
 
-        alts = list_decision_alternatives(db, d.decision_id)
-        for alt in alts:
-            if alt.selection_status == "rejected":
-                alt_tokens = _extract_keywords(alt.description)
-                alt_overlap = sorted(keywords & alt_tokens)
-                if alt_overlap:
-                    matching_rejected.append(
-                        {
-                            "rejected_alternative": alt.description,
-                            "decision_title": d.title,
-                            "reason_text": d.reason_text,
-                            "matched_keywords": alt_overlap,
-                        }
-                    )
-
-    file_decisions = []
-    if file_paths:
-        cleaned_paths = {p.strip().lstrip("./") for p in file_paths if p.strip()}
-        changes = list(
-            db.scalars(select(CodeChange).where(CodeChange.project_id == pid)).all()
-        )
-        seen_pairs: set[tuple[str, str]] = set()
-        for ch in changes:
-            if ch.file_path in cleaned_paths and ch.decision_id is not None:
-                pair = (ch.file_path, str(ch.decision_id))
-                if pair in seen_pairs:
-                    continue
-                seen_pairs.add(pair)
-                prov = get_code_change_provenance(db, ch.change_id)
-                if prov and prov.decision:
-                    file_decisions.append(
-                        {
-                            "file_path": ch.file_path,
-                            "decision_id": str(prov.decision.decision_id),
-                            "decision_title": prov.decision.title,
-                            "decision_source": prov.decision.source,
-                            "reason_text": prov.decision.reason_text,
-                        }
-                    )
-
-    return {
+    result: dict[str, Any] = {
         "project_id": str(pid),
-        "relevant_decisions": relevant,
-        "matching_rejected_alternatives": matching_rejected,
+        "relevant_decisions": [_hit_summary(h) for h in hits],
+        "matching_rejected_alternatives": rejected,
         "file_decisions": file_decisions,
+        "verdict": (
+            "conflict_risk" if rejected else ("related_decisions" if hits else "no_prior_decisions")
+        ),
     }
+    if sync_stats and sync_stats.get("synced_commits"):
+        result["commits_synced"] = sync_stats
+    return result
 
 
 def _relative_path(file_path: str, root: str | None) -> str:
@@ -516,6 +546,7 @@ def record_decision(
     response: str | None = None,
     tool_name: str = "MCP Assistant",
     model_name: str = "mcp-agent",
+    allow_duplicate: bool = False,
     project_id: str | None = None,
     user_id: str | None = None,
     repo_path: str | None = None,
@@ -524,6 +555,9 @@ def record_decision(
     Stage a decision made by an AI coding agent and link the files it changed.
 
     The decision is tagged source="agent" so the UI can tell it apart from imports.
+    If an existing decision has (nearly) the same title, nothing new is created:
+    the files, alternatives and request are added to that decision instead,
+    unless allow_duplicate is True.
     """
     pid, uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id, repo_path=repo_path)
     root = repo_root(repo_path) if repo_path else None
@@ -549,6 +583,60 @@ def record_decision(
             user_id=uid,
         )
         interaction_id = interaction.interaction_id
+
+    duplicates = [] if allow_duplicate else find_duplicates(load_docs(db, pid), title, description)
+    if duplicates:
+        existing_doc, similarity = duplicates[0]
+        existing = existing_doc.decision
+        if reason_text and reason_text.strip() and not existing.reason_text:
+            existing.reason_text = reason_text.strip()
+            existing.reason_source_type = "EXPLICIT" if reason_source_type == "EXPLICIT" else "INFERRED"
+        if prompt:
+            db.add(
+                Evidence(
+                    decision_id=existing.decision_id,
+                    evidence_type="mcp_user_request",
+                    source_reference=prompt.strip()[:2000],
+                )
+            )
+        known = {a.description.strip().lower() for a in existing_doc.alternatives}
+        saved_alts = []
+        for alt in alternatives or []:
+            desc_text = str(alt.get("description") or "").strip()
+            if not desc_text or desc_text.lower() in known:
+                continue
+            sel_status = str(alt.get("selection_status") or "considered")
+            if sel_status not in ("selected", "rejected", "considered"):
+                sel_status = "considered"
+            created_alt = create_alternative(db, existing.decision_id, desc_text, sel_status)
+            known.add(desc_text.lower())
+            saved_alts.append({"description": created_alt.description, "selection_status": sel_status})
+        files = _link_files_to_decision(
+            db,
+            project_id=pid,
+            decision_id=existing.decision_id,
+            interaction_id=interaction_id,
+            file_paths=file_paths or [],
+            root=root,
+        )
+        db.commit()
+        return {
+            "status": "merged_into_existing",
+            "decision_id": str(existing.decision_id),
+            "existing_title": existing.title,
+            "similarity": similarity,
+            "project_id": str(pid),
+            "source": existing.source,
+            "interaction_id": str(interaction_id) if interaction_id else None,
+            "alternatives_added": saved_alts,
+            "files": files,
+            "commits_synced": sync_stats,
+            "message": (
+                "An existing decision has nearly the same title, so the files were added to it instead "
+                "of creating a duplicate. If this really is a different decision, call record_decision "
+                "again with allow_duplicate=true."
+            ),
+        }
 
     clean_reason = reason_text.strip() if reason_text and reason_text.strip() else None
     source_type = (
@@ -616,6 +704,7 @@ def record_decision(
     db.commit()
 
     return {
+        "status": "created",
         "decision_id": str(decision.decision_id),
         "project_id": str(pid),
         "source": decision.source,
@@ -631,7 +720,11 @@ def record_decision(
 
 def _decision_in_project(db: Session, pid: UUID, decision_id: str) -> Decision:
     """Load a decision and make sure it belongs to the resolved project."""
-    decision = get_decision(db, UUID(decision_id))
+    try:
+        decision_uuid = UUID(str(decision_id).strip())
+    except ValueError as exc:
+        raise ValueError(f"Invalid decision_id: {decision_id!r}") from exc
+    decision = get_decision(db, decision_uuid)
     if decision is None or decision.project_id != pid:
         raise ValueError("Decision not found in this project.")
     return decision
@@ -672,6 +765,39 @@ def update_decision(
         "reason_text": updated.reason_text,
         "source": updated.source,
     }
+
+
+def delete_decision(
+    db: Session,
+    *,
+    decision_ids: list[str],
+    merge_into: str | None = None,
+    project_id: str | None = None,
+    user_id: str | None = None,
+    repo_path: str | None = None,
+) -> dict[str, Any]:
+    """
+    Delete decisions (any source). With merge_into, their files, alternatives and
+    evidence move to that decision first, which is how duplicates are collapsed.
+    Committed code changes are never deleted, only their link to the decision.
+    """
+    pid, _uid = resolve_authorized_context(db, project_id=project_id, user_id=user_id, repo_path=repo_path)
+    if not decision_ids:
+        raise ValueError("Provide at least one decision_id.")
+    target = _decision_in_project(db, pid, merge_into) if merge_into else None
+    results = []
+    for raw_id in dict.fromkeys(decision_ids):
+        try:
+            decision = _decision_in_project(db, pid, raw_id)
+            title = decision.title
+            stats = delete_decision_record(db, decision, merge_into=target)
+            results.append({"decision_id": raw_id, "title": title, "status": "deleted", **stats})
+        except (ValueError, PermissionError) as exc:
+            results.append({"decision_id": raw_id, "status": "error", "error": str(exc)})
+    out: dict[str, Any] = {"project_id": str(pid), "results": results}
+    if target is not None:
+        out["merged_into"] = {"decision_id": str(target.decision_id), "title": target.title}
+    return out
 
 
 def link_files(

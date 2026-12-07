@@ -53,7 +53,7 @@ This separation reduces insertion, update, and deletion anomalies.
 - `project_member` uses the composite primary key `(project_id, user_id)`.
 - Foreign keys enforce relationships between related records.
 - Composite foreign keys enforce same-project integrity for linked records where defined by the schema.
-- Check constraints restrict valid values, including decision status, provenance origin, confidence, and line counts.
+- Check constraints restrict valid values, including decision source, provenance origin, confidence, and line counts.
 - Nullable provenance links allow a code change to exist when its originating interaction, decision, or commit is unknown.
 - Referential integrity rules help preserve historical provenance rather than silently deleting linked records.
 

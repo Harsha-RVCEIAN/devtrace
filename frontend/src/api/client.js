@@ -180,13 +180,6 @@ export async function fetchEvidence(decisionId) {
   return apiFetch(`/decisions/${decisionId}/evidence`);
 }
 
-export async function updateDecisionStatus(decisionId, status) {
-  return apiFetch(`/decisions/${decisionId}`, {
-    method: "PATCH",
-    body: JSON.stringify({ status }),
-  });
-}
-
 export async function fetchTimeline(projectId, { limit = 100 } = {}) {
   return apiFetch(`/projects/${projectId}/timeline?limit=${limit}`);
 }

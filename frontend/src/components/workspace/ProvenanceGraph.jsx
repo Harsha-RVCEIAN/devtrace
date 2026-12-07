@@ -110,8 +110,8 @@ export function ProvenanceGraph({ codeChanges, decisions }) {
         <div style={{ position: "relative", height: "100%", background: "#0a0d14", border: "1px solid var(--border-subtle)", borderRadius: "8px", overflow: "hidden" }}>
           {view === "board" ? <DecisionBoard {...viewProps} /> : <ProvenanceMap {...viewProps} />}
           {view === "map" && (
-            <div style={{ position: "absolute", bottom: 12, right: 12, zIndex: 10, background: "rgba(20,23,33,0.92)", border: "1px solid var(--border-subtle)", borderRadius: "6px", padding: "6px 10px", fontSize: "11px", color: "var(--text-secondary)" }}>
-              Edge number = files in that folder · click a folder to expand · click a node to pin focus
+            <div style={{ position: "absolute", bottom: 12, left: 60, zIndex: 10, background: "rgba(20,23,33,0.92)", border: "1px solid var(--border-subtle)", borderRadius: "6px", padding: "6px 10px", fontSize: "11px", color: "var(--text-secondary)" }}>
+              Edge number = files in that folder · click a folder to expand · click a decision for its why & alternatives
             </div>
           )}
         </div>

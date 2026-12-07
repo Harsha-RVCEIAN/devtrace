@@ -52,7 +52,7 @@ BLOCKS = [
         "To link code changes to decisions only when there is supporting evidence, and to mark each change "
         "as AI exact, AI inferred or human. When no reason is known, it is stored as UNKNOWN instead of "
         "being guessed.",
-        "To show the stored data as an interactive graph and to provide SQL views and a stored function "
+        "To show the stored data as an interactive graph and to provide a SQL view and a stored function "
         "for reports.",
     ]),
     ("section", "1.2 Scope"),
@@ -61,10 +61,10 @@ BLOCKS = [
      "AI chat transcripts and testing. The database is PostgreSQL, run locally during development and on "
      "a hosted Supabase instance for the demonstration. Integrity rules are written into the schema using "
      "primary keys, composite foreign keys, CHECK constraints and ON DELETE RESTRICT, and the schema is "
-     "managed with four Alembic migrations. The backend is written in Python using FastAPI and "
-     "SQLAlchemy, and provides 42 API endpoints. Users can sign in with an email and password or with "
+     "managed with eight Alembic migrations. The backend is written in Python using FastAPI and "
+     "SQLAlchemy, and provides 45 API endpoints. Users can sign in with an email and password or with "
      "their GitHub account. The frontend is a React application with a projects page and a "
-     "graph view of each project. The system was tested with 52 unit tests and with real data from our "
+     "graph view of each project. The system was tested with 94 automated tests and with real data from our "
      "own repositories: 5 projects, 53 commits and 241 code changes."),
 
     # ------------------------------------------------------------------ 2
@@ -141,8 +141,8 @@ BLOCKS = [
     ("bullets", [
         "Each project has two read-only views: a board with one card per decision listing its files, and "
         "a map that connects folders to decisions with one bundled line per folder.",
-        "SQL views and a stored function give summaries such as active decisions and changes with no "
-        "known source.",
+        "A SQL view and a stored function give summaries such as changes with no known source and "
+        "counts of changes by origin.",
     ]),
 
     # ------------------------------------------------------------------ 3
@@ -161,7 +161,7 @@ BLOCKS = [
         "**Project Member:** connects users and projects. Its key is (project_id, user_id), and it stores "
         "the member's role and joining date.",
         "**AI Interaction:** interaction_id, tool name, model name, prompt, response and created_at.",
-        "**Decision:** decision_id, title, description, type, status, reason, reason source, confidence "
+        "**Decision:** decision_id, title, description, type, source, reason, reason source, confidence "
         "and decided_at. It also has replaced_by_decision_id, which points to the decision that replaced "
         "it.",
         "**Alternative and Evidence:** the options considered for a decision, and the sources that "
@@ -223,10 +223,10 @@ BLOCKS = [
     ("figure", "db_schema.jpeg", "Figure 5.1: Relational Schema Diagram", 1.0),
     ("para",
      "Figure 5.1 shows the nine main tables with their primary keys and foreign keys. Three tables were "
-     "added later: oauth_account for GitHub and Google login, password_reset_token for resetting a "
+     "added later: oauth_account for GitHub login, password_reset_token for resetting a "
      "forgotten password, and code_change_decision, which lets one file change be linked to many "
      "decisions. code_change.decision_id is kept as the main link, and code_change_decision holds every "
-     "link with its origin and confidence. Instead of enum types, columns such as status and origin are "
+     "link with its origin and confidence. Instead of enum types, columns such as source and origin are "
      "stored as text and restricted using CHECK constraints."),
     ("section", "5.2 Normalized Table Specifications"),
     ("table", [2.0, 1.6, 2.3, 3.0],
@@ -238,7 +238,7 @@ BLOCKS = [
          ["project_member", "(project_id, user_id)", "project_id, user_id", "composite primary key"],
          ["ai_interaction", "interaction_id", "(project_id, user_id)", "prompt and response not null"],
          ["decision", "decision_id", "project_id, (project_id, interaction_id), replaced_by_decision_id",
-          "checks on status, reason source and confidence"],
+          "checks on source, reason source and confidence"],
          ["alternative", "alternative_id", "decision_id", "check on selection status"],
          ["evidence", "evidence_id", "decision_id", "source reference not null"],
          ["git_commit", "commit_id", "(project_id, user_id)", "commit hash unique within a project"],
@@ -275,7 +275,7 @@ BLOCKS = [
          ["Composite foreign keys (8)", "(project_id, ...) in ai_interaction, git_commit, decision, "
                                         "code_change and code_change_decision",
           "Only members can add data, and links cannot point to another project"],
-         ["CHECK constraints (14)", "status, origin, provider, confidence, line counts, token expiry",
+         ["CHECK constraints (14)", "source, origin, provider, confidence, line counts, token expiry",
           "Invalid values are rejected by the database"],
          ["ON DELETE RESTRICT", "All foreign keys", "Records that have history cannot be deleted"],
          ["View (1)", "changes_missing_provenance",
@@ -301,9 +301,9 @@ BLOCKS = [
      ["Test Group", "Passed", "Failed", "Skipped", "What is Checked"],
      [
          ["Unit tests", "58", "0", "1", "Parsing, extraction, file linking, MCP tools"],
-         ["Integration tests", "21", "0", "0",
+         ["Integration tests", "36", "0", "0",
           "Composite foreign keys, CHECK constraints, ON DELETE RESTRICT, API routes"],
-         ["Total", "79", "0", "1", "The skipped test needs a local Ollama server"],
+         ["Total", "94", "0", "1", "The skipped test needs a local Ollama server"],
      ],
      "Table 6.1: Results of the automated test suite"),
     ("section", "6.2 Decision Extraction and File Linking"),
@@ -339,8 +339,9 @@ BLOCKS = [
      "and 81 pieces of evidence."),
     ("section", "6.3 Coding Agent Integration"),
     ("para",
-     "The MCP server gives the coding agent seven tools, such as checking past decisions before a change "
-     "and recording a new decision after it. When the agent recorded a decision, it appeared in the web "
+     "The MCP server gives the coding agent ten tools, such as checking past decisions before a change "
+     "and recording a new decision after it. It can also correct a decision that is already stored, "
+     "including one imported from a chat, and add or remove its file links. When the agent recorded a decision, it appeared in the web "
      "interface within about 8 seconds without reloading the page. Files that were not yet committed "
      "were stored as pending code changes and were attached to the commit once it was synced."),
     ("section", "6.4 Graph View"),
@@ -349,7 +350,9 @@ BLOCKS = [
      "files, the lines crossed each other and the graph was hard to read. The decision board (Figure A3) "
      "removes the lines altogether: each decision is a card with its files inside, and hovering a file "
      "highlights every decision that uses it (Figure A4). The map (Figure A5) draws one line per folder "
-     "instead of one per file and places each folder next to its decisions, so few lines cross."),
+     "instead of one per file and places each folder next to its decisions, so few lines cross. Decisions are tagged with where they came from (rule-based import, LLM "
+     "import or coding agent), and the toolbar can hide the rule-based or the LLM-imported ones. "
+     "There is no approval step: every stored decision is shown, and the website only reads data."),
     ("section", "6.5 Limitations"),
     ("bullets", [
         "18 of the 35 files are not linked to any decision. Most of them are configuration files or were "
@@ -368,7 +371,7 @@ BLOCKS = [
      "PostgreSQL database. The database is in BCNF, and the main rules are enforced by the database "
      "itself through composite foreign keys, CHECK constraints and ON DELETE RESTRICT. Only project "
      "members can add data, links cannot cross between projects, history cannot be deleted, and a missing "
-     "reason is stored as UNKNOWN. The system passes its 79 automated tests and was tested on our own "
+     "reason is stored as UNKNOWN. The system passes its 94 automated tests and was tested on our own "
      "repositories. For typing.code, the imported AI conversation produced 21 decisions, and 19 of its 48 "
      "file changes were linked to them automatically."),
     ("para",

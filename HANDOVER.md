@@ -52,7 +52,17 @@ DevTrace is an engineering provenance system: users, OAuth accounts, projects, m
 - Graph toolbar: "Rules import" and "AI import (Groq/auto)" checkboxes replace the status filter and Rejected toggle; agent decisions are always shown. `auto_approve` removed from the ingest API.
 - MCP: `get_active_decisions` -> `list_decisions`; new `update_decision`, `link_files`, `unlink_file` (can edit any decision, whatever its source).
 - Google OAuth removed (routes, config, login button, env). The `oauth_account.provider` check still allows 'google' (harmless).
-- Tests: 94 passed, 1 skipped. Next: deployment.
+- Tests: 94 passed, 1 skipped. Deployment skipped: the demo runs on localhost against Supabase (backend `uvicorn app.main:app --port 8001`, frontend `npm run dev`). Supabase IS migrated to `e5a7c1b3d9f2`.
+- Report text updated to match (source, counts, no Google); rebuilt PDF/DOCX. Screenshots 01 and 03-06 and the ER/schema images still show the old UI/status (user: not worth retaking).
+- typing.code on Supabase has 43 decisions: 15 stale from the 29 Nov import (all `ai`, previously hidden as rejected), 21 Groq (`ai`), 7 rules (`rules`). The stale 15 were not deleted.
+
+### 2c. MCP: delete, ranked search, dedupe, less overhead (2026-12-06, latest; uncommitted)
+Prompted by Antigravity's review (noisy duplicate decisions, keyword false positives like "key sounds" → "passwords or keys", no delete, 3-4 extra calls per change).
+- **Search** (`app/services/decision_search_service.py`, new): field-weighted BM25 (title 3, file names 2, alternatives 1.5, description/reason 1), light stemming, camelCase splitting, number words → digits, relative-score cutoff + top-k. Loads decisions, alternatives and file links in 3 queries (old code did N+1). Used by `check_change`, `get_rejected_alternatives`, new `search_decisions` tool. Rejected alternatives match only if most of their words are in the query. `check_change` returns `verdict` (`conflict_risk` / `related_decisions` / `no_prior_decisions`). Live typing.code: ~180 ms/call (Supabase round trips).
+- **Delete**: `decision_service.delete_decision(decision, merge_into=None)` + MCP `delete_decision(decision_ids, merge_into)`. All FKs are RESTRICT, so it moves (merge) or removes links/alternatives/evidence explicitly, deletes now-orphaned *pending* code_change rows, keeps committed history, repoints `replaced_by_decision_id`. No REST/UI delete (UI is read-only by request).
+- **Dedupe at source**: `record_decision` merges into an existing decision whose title is ≥0.6 Jaccard similar (status `merged_into_existing`); `allow_duplicate=true` forces a new one. Live typing.code has 6 such duplicate pairs (compact CP syntax, auto-closing brackets, wipe personal info, tab=4 spaces, auto-indent, lenient default) — NOT cleaned up yet; ask the user first.
+- **Overhead**: `check_change` auto-syncs local commits, so the agent flow is `check_change` → `record_decision` (2 calls, 0 for trivial edits); `project_status`/`sync_commits` are optional. `scripts/install_devtrace_hook.sh <repo> <email>` installs a post-commit hook (`integrations/mcp/sync_hook.py`) that syncs in the background. Server INSTRUCTIONS rewritten accordingly. `~/.gemini/GEMINI.md` still describes the old 4-call flow (edit was blocked by permissions; user to update).
+- Tests: 96 passed, 1 skipped (new: ranking/noise, file-match ranking, conflict verdict, dedupe merge, delete with merge and plain delete).
 
 ## 3. Verification state
 

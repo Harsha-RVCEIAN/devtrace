@@ -6,6 +6,7 @@ Responsibilities:
     - Create and retrieve decisions.
     - List decisions belonging to a project.
     - Apply validated updates to existing decisions.
+    - Delete a decision, optionally merging it into another (duplicates).
     - Verify that linked interactions and replacement decisions belong to
       the same project.
     - Commit successful writes and roll back failed database transactions.
@@ -25,7 +26,18 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.models.entities import AIInteraction, Decision
+from app.models.entities import (
+    AIInteraction,
+    Alternative,
+    CodeChange,
+    CodeChangeDecision,
+    Decision,
+    Evidence,
+)
+from app.services.decision_link_service import (
+    link_change_to_decision,
+    unlink_change_from_decision,
+)
 from app.schemas.decision import DecisionCreate, DecisionUpdate
 
 
@@ -196,6 +208,97 @@ def update_decision(
         db.commit()
         db.refresh(decision)
         return decision
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+
+
+def delete_decision(
+    db: Session,
+    decision: Decision,
+    *,
+    merge_into: Decision | None = None,
+) -> dict:
+    """
+    Delete a decision and everything that only exists because of it.
+
+    Every foreign key to decision is ON DELETE RESTRICT, so the dependants are
+    handled explicitly, in one transaction:
+      - file links: moved to `merge_into` when given, otherwise removed (a change's
+        primary decision falls back to its next best link);
+      - pending code_change rows (no commit) left with no decision are deleted,
+        committed changes always stay (they are Git history);
+      - alternatives and evidence: moved to `merge_into`, otherwise deleted;
+      - other decisions' replaced_by_decision_id: repointed or cleared.
+
+    The caller has already checked project membership. Commits on success, so
+    each delete is atomic.
+    """
+    if merge_into is not None:
+        if merge_into.decision_id == decision.decision_id:
+            raise ValueError("Cannot merge a decision into itself.")
+        if merge_into.project_id != decision.project_id:
+            raise ValueError("Decisions belong to different projects.")
+
+    did = decision.decision_id
+    target_id = merge_into.decision_id if merge_into else None
+    stats = {"links_moved": 0, "links_removed": 0, "pending_changes_deleted": 0,
+             "alternatives_moved": 0, "alternatives_deleted": 0}
+
+    try:
+        links = list(db.scalars(select(CodeChangeDecision).where(CodeChangeDecision.decision_id == did)).all())
+        for link in links:
+            change = db.get(CodeChange, link.change_id)
+            if change is None:
+                continue
+            if target_id is not None:
+                if link_change_to_decision(
+                    db, change, target_id, origin=link.origin, confidence=link.confidence
+                ):
+                    stats["links_moved"] += 1
+                db.flush()
+            unlink_change_from_decision(db, change, did)
+            if target_id is None:
+                stats["links_removed"] += 1
+            db.flush()
+            if change.commit_id is None and change.decision_id is None:
+                db.delete(change)
+                stats["pending_changes_deleted"] += 1
+        # Primary links that somehow have no link row.
+        for change in db.scalars(select(CodeChange).where(CodeChange.decision_id == did)).all():
+            change.decision_id = target_id
+        db.flush()
+
+        if target_id is not None:
+            kept = {
+                a.description.strip().lower()
+                for a in db.scalars(select(Alternative).where(Alternative.decision_id == target_id)).all()
+            }
+        for alt in db.scalars(select(Alternative).where(Alternative.decision_id == did)).all():
+            if target_id is not None and alt.description.strip().lower() not in kept:
+                alt.decision_id = target_id
+                kept.add(alt.description.strip().lower())
+                stats["alternatives_moved"] += 1
+            else:
+                db.delete(alt)
+                stats["alternatives_deleted"] += 1
+
+        for ev in db.scalars(select(Evidence).where(Evidence.decision_id == did)).all():
+            if target_id is not None:
+                ev.decision_id = target_id
+            else:
+                db.delete(ev)
+
+        for other in db.scalars(select(Decision).where(Decision.replaced_by_decision_id == did)).all():
+            other.replaced_by_decision_id = target_id if target_id != other.decision_id else None
+        if merge_into is not None and merge_into.replaced_by_decision_id == did:
+            merge_into.replaced_by_decision_id = None
+        db.flush()
+
+        db.delete(decision)
+        db.flush()
+        db.commit()
+        return stats
     except SQLAlchemyError:
         db.rollback()
         raise

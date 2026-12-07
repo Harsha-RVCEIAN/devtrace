@@ -15,9 +15,10 @@
 import React, { useMemo, useState } from "react";
 import { ReactFlow, Background, Controls, Handle, Position, MarkerType } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { Folder, FolderOpen, FileCode2, GitBranch } from "lucide-react";
+import { Folder, FolderOpen, FileCode2, GitBranch, X } from "lucide-react";
 import { orderForMap } from "./graphModel";
-import { sourceColor, SOURCE_LABELS } from "./shared";
+import { sourceColor, SOURCE_LABELS, fmtDate } from "./shared";
+import { DecisionDetails } from "./DecisionDetails";
 
 const LEFT_X = 0;
 const FILE_X = 34;
@@ -299,7 +300,12 @@ export function ProvenanceMap({ model, decisions, showUnlinked }) {
     );
   }
 
+  // Clicking a decision pins it and opens its details panel on the right.
+  const pinnedDecision = pinned && pinned.startsWith("dec:") ? model.decisionById.get(pinned.slice(4)) : null;
+
   return (
+    <div style={{ display: "flex", height: "100%" }}>
+    <div style={{ flex: 1, minWidth: 0, height: "100%" }}>
     <ReactFlow
       nodes={styledNodes}
       edges={styledEdges}
@@ -319,5 +325,37 @@ export function ProvenanceMap({ model, decisions, showUnlinked }) {
       <Background color="#1e2433" gap={22} />
       <Controls showInteractive={false} />
     </ReactFlow>
+    </div>
+    {pinnedDecision && (
+      <aside
+        style={{
+          width: "340px",
+          flexShrink: 0,
+          height: "100%",
+          overflowY: "auto",
+          padding: "14px 16px",
+          background: "#11151f",
+          borderLeft: "1px solid var(--border-subtle)",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "10px", fontWeight: 700, textTransform: "uppercase", color: sourceColor(pinnedDecision.source) }}>
+          {SOURCE_LABELS[pinnedDecision.source] || pinnedDecision.source} · {pinnedDecision.decision_type}
+          <span style={{ marginLeft: "auto", color: "var(--text-muted)", fontWeight: 500, textTransform: "none" }}>
+            {fmtDate(pinnedDecision.decided_at)}
+          </span>
+          <button
+            type="button"
+            aria-label="Close details"
+            onClick={() => setPinned(null)}
+            style={{ background: "transparent", border: "none", color: "var(--text-muted)", cursor: "pointer", padding: 0, display: "inline-flex" }}
+          >
+            <X size={14} />
+          </button>
+        </div>
+        <div style={{ fontSize: "15px", fontWeight: 650, margin: "6px 0 8px", lineHeight: 1.35 }}>{pinnedDecision.title}</div>
+        <DecisionDetails decision={pinnedDecision} />
+      </aside>
+    )}
+    </div>
   );
 }

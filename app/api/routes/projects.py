@@ -339,7 +339,7 @@ def get_project_activity_stamp(
     current_user: CurrentUser,
 ) -> dict[str, str]:
     """
-    Return a short string that changes whenever decisions, decision statuses,
+    Return a short string that changes whenever decisions (added or edited),
     code changes, commits or decision links change. The workspace polls this
     and reloads the graph only when it differs, so decisions recorded by a
     coding agent over MCP appear without a manual refresh.
@@ -353,9 +353,10 @@ def get_project_activity_stamp(
               (SELECT count(*) FROM code_change WHERE project_id = :pid),
               (SELECT count(*) FROM code_change WHERE project_id = :pid AND commit_id IS NULL),
               (SELECT count(*) FROM code_change_decision WHERE project_id = :pid),
-              (SELECT coalesce(string_agg(status || ':' || n, ',' ORDER BY status), '')
-                 FROM (SELECT status, count(*) AS n FROM decision
-                       WHERE project_id = :pid GROUP BY status) s)
+              (SELECT coalesce(md5(string_agg(
+                         decision_id::text || source || title || description || coalesce(reason_text, ''),
+                         ',' ORDER BY decision_id)), '')
+                 FROM decision WHERE project_id = :pid)
             """
         ),
         {"pid": project_id},

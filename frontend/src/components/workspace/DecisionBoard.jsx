@@ -13,6 +13,7 @@
 import React, { useState } from "react";
 import { FileCode2, FolderOpen, GitBranch, Clock3 } from "lucide-react";
 import { baseName, groupByFolder } from "./graphModel";
+import { DecisionDetails } from "./DecisionDetails";
 import { fmtDate, sourceColor, SOURCE_LABELS } from "./shared";
 
 const COLLAPSED_FILE_LIMIT = 8;
@@ -76,6 +77,27 @@ function FileChip({ path, file, hoveredFile, setHoveredFile }) {
   );
 }
 
+/** Collapsible "Why & alternatives" section of a card. */
+function DecisionWhy({ decision }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div style={{ marginTop: "8px" }}>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        style={{ background: "transparent", border: "none", color: "#a5b4fc", fontSize: "11px", cursor: "pointer", padding: 0 }}
+      >
+        {open ? "Hide why & alternatives" : "Why & alternatives"}
+      </button>
+      {open && (
+        <div style={{ marginTop: "4px" }}>
+          <DecisionDetails decision={decision} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function DecisionCard({ decision, files, hoveredFile, setHoveredFile }) {
   const [expanded, setExpanded] = useState(false);
   const paths = Array.from(decision.filePaths);
@@ -136,6 +158,8 @@ function DecisionCard({ decision, files, hoveredFile, setHoveredFile }) {
       >
         {decision.reason_text ? `Why: ${decision.reason_text}` : "No rationale recorded"}
       </div>
+
+      <DecisionWhy decision={decision} />
 
       <div style={{ marginTop: "10px", borderTop: "1px solid var(--border-subtle)", paddingTop: "8px" }}>
         {paths.length === 0 ? (

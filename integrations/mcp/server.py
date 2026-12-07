@@ -25,24 +25,20 @@ from integrations.mcp import tools as mcp_tools
 
 INSTRUCTIONS = """DevTrace records WHY code exists: engineering decisions, rejected alternatives and the files that implement them.
 
-Always pass repo_path = the absolute path of the workspace you are editing.
+Always pass repo_path = the absolute path of the workspace you are editing. If the first DevTrace call errors with "No DevTrace project", this repo is not tracked: stop using DevTrace for it.
 
-Before a non-trivial change:
-  - call check_change with a one-line description and the files you plan to touch, and respect existing decisions and previously rejected alternatives it reports;
-  - use why_does_this_exist when you need the history of a file.
+The whole workflow is at most two calls per non-trivial change, and zero for trivial ones (typos, formatting, renames, small fixes):
+  1. Before: check_change(description, file_paths). It also imports new local commits, so you never need sync_commits in normal use. If verdict is "conflict_risk", do not re-propose the rejected alternative without telling the user.
+  2. After: record_decision ONCE per decision you implemented (a choice of library/approach/architecture/data model/behaviour/UX rule the user asked for or accepted):
+     - title: <= 8 words, what was decided;
+     - description: one sentence of context;
+     - reason_text: the user's or your stated reason (omit if none was given; never invent one);
+     - alternatives: options considered, with selection_status selected/rejected/considered;
+     - file_paths: every file you created or edited for this decision;
+     - prompt: the user's request that led to it.
+     If a decision with nearly the same title exists, record_decision adds your files to it instead of creating a duplicate.
 
-After you implement a decision (a choice of library/approach/architecture/data model/behaviour/UX rule that the user asked for or accepted), call record_decision ONCE per decision with:
-  - title: <= 8 words, what was decided;
-  - description: one sentence of context;
-  - reason_text: the user's or your stated reason (omit if none was given; never invent one);
-  - alternatives: options considered, with selection_status selected/rejected/considered;
-  - file_paths: every file you created or edited for this decision;
-  - prompt: the user's request that led to it.
-Skip trivial edits (typos, formatting, renames).
-
-Decisions already in DevTrace (imported from chats or recorded earlier) can be corrected: call list_decisions to find the decision_id, then update_decision to fix its title/description/reason, link_files to attach files it also covers, or unlink_file to remove a wrong file link.
-
-After you run `git commit`, call sync_commits so the files are attached to the commit."""
+Housekeeping (only when the user asks, or a result is clearly wrong): search_decisions to find decisions, update_decision to fix one, delete_decision to remove junk or merge duplicates (merge_into keeps their files), link_files / unlink_file to fix file links."""
 
 mcp = MCPServer(name="devtrace", instructions=INSTRUCTIONS)
 
@@ -71,10 +67,40 @@ def why_does_this_exist(
         )
 
 
-@mcp.tool(description="List the project's engineering decisions (id, source, alternatives, evidence).")
-def list_decisions(repo_path: str | None = None, project_id: str | None = None) -> dict[str, Any]:
+@mcp.tool(
+    description=(
+        "List ALL decisions (id, title, source, alternatives, files). Large output: "
+        "prefer search_decisions unless you need the full list, e.g. to find duplicates."
+    )
+)
+def list_decisions(
+    include_evidence: bool = False,
+    repo_path: str | None = None,
+    project_id: str | None = None,
+) -> dict[str, Any]:
     with SessionLocal() as db:
-        return mcp_tools.list_decisions(db, repo_path=repo_path, project_id=project_id)
+        return mcp_tools.list_decisions(
+            db, include_evidence=include_evidence, repo_path=repo_path, project_id=project_id
+        )
+
+
+@mcp.tool(
+    description=(
+        "Ranked search over decisions by topic (titles, reasons, alternatives, linked file names) "
+        "and/or file paths. Returns the few best matches with their ids."
+    )
+)
+def search_decisions(
+    query: str,
+    file_paths: list[str] | None = None,
+    limit: int = 5,
+    repo_path: str | None = None,
+    project_id: str | None = None,
+) -> dict[str, Any]:
+    with SessionLocal() as db:
+        return mcp_tools.search_decisions(
+            db, query=query, file_paths=file_paths, limit=limit, repo_path=repo_path, project_id=project_id
+        )
 
 
 @mcp.tool(description="Find previously rejected alternatives about a topic so they are not suggested again.")
@@ -92,7 +118,8 @@ def get_rejected_alternatives(
 @mcp.tool(
     description=(
         "Before a non-trivial change: check a planned change against existing decisions, "
-        "rejected alternatives and the decisions behind the files you will touch."
+        "rejected alternatives and the decisions behind the files you will touch. "
+        "Also imports new local commits (replaces sync_commits)."
     )
 )
 def check_change(
@@ -114,7 +141,9 @@ def check_change(
 @mcp.tool(
     description=(
         "After implementing a decision: record it and link the files you created/edited for it. alternatives items look like "
-        '{"description": "JWT", "selection_status": "rejected"}. Call once per decision.'
+        '{"description": "JWT", "selection_status": "rejected"}. Call once per decision. '
+        "If a decision with nearly the same title exists, the files are added to it instead "
+        "(status merged_into_existing); pass allow_duplicate=true only if it is really different."
     )
 )
 def record_decision(
@@ -128,6 +157,7 @@ def record_decision(
     repo_path: str | None = None,
     tool_name: str = "Antigravity",
     model_name: str = "mcp-agent",
+    allow_duplicate: bool = False,
     project_id: str | None = None,
 ) -> dict[str, Any]:
     with SessionLocal() as db:
@@ -144,12 +174,13 @@ def record_decision(
             response=description if prompt else None,
             tool_name=tool_name,
             model_name=model_name,
+            allow_duplicate=allow_duplicate,
             project_id=project_id,
             repo_path=repo_path,
         )
 
 
-@mcp.tool(description="Correct an existing decision's title, description, type or reason. Get decision_id from list_decisions.")
+@mcp.tool(description="Correct an existing decision's title, description, type or reason. Get decision_id from search_decisions.")
 def update_decision(
     decision_id: str,
     title: str | None = None,
@@ -169,6 +200,25 @@ def update_decision(
             reason_text=reason_text,
             repo_path=repo_path,
             project_id=project_id,
+        )
+
+
+@mcp.tool(
+    description=(
+        "Delete one or more decisions (any source), e.g. junk or duplicates. With merge_into=<decision_id>, "
+        "their file links, alternatives and evidence move to that decision first. Committed code "
+        "history is kept. Only delete when the user asked or the decision is clearly a duplicate or not a decision."
+    )
+)
+def delete_decision(
+    decision_ids: list[str],
+    merge_into: str | None = None,
+    repo_path: str | None = None,
+    project_id: str | None = None,
+) -> dict[str, Any]:
+    with SessionLocal() as db:
+        return mcp_tools.delete_decision(
+            db, decision_ids=decision_ids, merge_into=merge_into, repo_path=repo_path, project_id=project_id
         )
 
 
@@ -200,8 +250,9 @@ def unlink_file(
 
 @mcp.tool(
     description=(
-        "After `git commit`: import the workspace's recent local commits into DevTrace so files "
-        "recorded with record_decision attach to their commit. Safe to call repeatedly."
+        "Import the workspace's recent local commits into DevTrace so pending files attach to their commit. "
+        "Rarely needed: check_change and record_decision already do this, and the optional git post-commit "
+        "hook (scripts/install_devtrace_hook.sh) does it on every commit. Safe to call repeatedly."
     )
 )
 def sync_commits(repo_path: str, limit: int = 30, project_id: str | None = None) -> dict[str, Any]:

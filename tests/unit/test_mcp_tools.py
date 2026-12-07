@@ -63,6 +63,8 @@ def test_mcp_server_registers_all_tools():
         "get_rejected_alternatives",
         "check_change",
         "record_decision",
+        "search_decisions",
+        "delete_decision",
     }.issubset(tool_names)
 
 
@@ -221,5 +223,111 @@ def test_mcp_record_decision_links_committed_and_pending_files_then_sync_attache
         decision = db.scalar(select(Decision).where(Decision.decision_id == UUID(res["decision_id"])))
         links = db.scalars(select(CodeChangeDecision).where(CodeChangeDecision.decision_id == decision.decision_id)).all()
         assert len(links) == 2
+    finally:
+        db.close()
+
+
+def _seed_project(db):
+    user = User(name="Dev", email="dev2@example.com")
+    proj = Project(project_name="typing", description="Test")
+    db.add_all([user, proj])
+    db.flush()
+    db.add(ProjectMember(project_id=proj.project_id, user_id=user.user_id, role="owner"))
+    db.commit()
+    return str(proj.project_id), str(user.user_id)
+
+
+def test_search_ranks_specific_matches_and_drops_single_common_word_noise():
+    """The 'key sounds' false positives from the review: only the sound decisions come back."""
+    db = _make_db()
+    try:
+        pid, uid = _seed_project(db)
+        ctx = {"project_id": pid, "user_id": uid}
+
+        def rec(title, desc, alts=None, files=None):
+            return mcp_tools.record_decision(
+                db, title=title, description=desc, alternatives=alts, file_paths=files, **ctx
+            )["decision_id"]
+
+        audio = rec("Adopt Web Audio API", "Synthesize key sounds with zero dependencies.",
+                    [{"description": "Howler.js", "selection_status": "rejected"}], ["src/utils/sound.js"])
+        rec("Sound effects on keypress", "Play a click sound when a key is typed.")
+        rec("Adopt Upstash Redis KV", "Store progress; never store passwords or keys.")
+        rec("Secret Key Sync", "Sync the secret key across environments.")
+        rec("Tab key inserts four spaces", "Indentation uses four spaces.")
+        for i in range(10):
+            rec(f"Unrelated decision {i} about layout grid", "Dashboard layout uses CSS grid.")
+
+        res = mcp_tools.search_decisions(db, query="change the key sounds", **ctx)
+        titles = [r["title"] for r in res["results"]]
+        assert titles[0] in {"Adopt Web Audio API", "Sound effects on keypress"}
+        assert set(titles) <= {"Adopt Web Audio API", "Sound effects on keypress"}
+
+        # File path match ranks first even with an unrelated description.
+        res = mcp_tools.search_decisions(db, query="refactor", file_paths=["src/utils/sound.js"], **ctx)
+        assert res["results"][0]["decision_id"] == audio
+        assert res["results"][0]["matched_files"] == ["src/utils/sound.js"]
+
+        chk = mcp_tools.check_change(db, description="use howler.js for key sounds", **ctx)
+        assert chk["verdict"] == "conflict_risk"
+        assert [m["rejected_alternative"] for m in chk["matching_rejected_alternatives"]] == ["Howler.js"]
+
+        chk = mcp_tools.check_change(db, description="rename a variable in the stats page", **ctx)
+        assert chk["verdict"] == "no_prior_decisions"
+    finally:
+        db.close()
+
+
+def test_record_decision_merges_duplicates_and_delete_decision_merges_or_removes():
+    from sqlalchemy import select
+
+    from app.models.entities import Alternative, CodeChange, CodeChangeDecision, Decision
+
+    db = _make_db()
+    try:
+        pid, uid = _seed_project(db)
+        ctx = {"project_id": pid, "user_id": uid}
+
+        first = mcp_tools.record_decision(
+            db, title="Tab key inserts four spaces", description="Indent with spaces.",
+            file_paths=["src/editor.js"], **ctx,
+        )
+        dup = mcp_tools.record_decision(
+            db, title="Tab inserts four spaces", description="Indentation.",
+            file_paths=["src/keys.js"],
+            alternatives=[{"description": "Hard tabs", "selection_status": "rejected"}], **ctx,
+        )
+        assert dup["status"] == "merged_into_existing"
+        assert dup["decision_id"] == first["decision_id"]
+        assert len(db.scalars(select(Decision)).all()) == 1
+
+        forced = mcp_tools.record_decision(
+            db, title="Tab inserts four spaces", description="x", file_paths=["src/other.js"],
+            allow_duplicate=True, **ctx,
+        )
+        assert forced["status"] == "created"
+
+        # Merge the forced duplicate back: its file moves, the decision disappears.
+        out = mcp_tools.delete_decision(
+            db, decision_ids=[forced["decision_id"]], merge_into=first["decision_id"], **ctx
+        )
+        assert out["results"][0]["status"] == "deleted"
+        target = UUID(first["decision_id"])
+        linked = {
+            ch.file_path
+            for ch in db.scalars(
+                select(CodeChange).join(CodeChangeDecision, CodeChangeDecision.change_id == CodeChange.change_id)
+                .where(CodeChangeDecision.decision_id == target)
+            ).all()
+        }
+        assert linked == {"src/editor.js", "src/keys.js", "src/other.js"}
+
+        # Plain delete: links, pending changes, alternatives all go.
+        out = mcp_tools.delete_decision(db, decision_ids=[first["decision_id"], "not-a-uuid"], **ctx)
+        assert [r["status"] for r in out["results"]] == ["deleted", "error"]
+        assert db.scalars(select(Decision)).all() == []
+        assert db.scalars(select(Alternative)).all() == []
+        assert db.scalars(select(CodeChangeDecision)).all() == []
+        assert db.scalars(select(CodeChange)).all() == []  # all were pending (uncommitted) rows
     finally:
         db.close()
