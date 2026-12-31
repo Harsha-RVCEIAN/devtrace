@@ -5,17 +5,19 @@
 
 DevTrace uses PostgreSQL to store software-development provenance. The database records users, projects, memberships, AI interactions, engineering decisions, alternatives, evidence, Git commits, and code changes.
 
-The schema consists of nine relations:
+The schema consists of eleven relations (nine core provenance relations plus two authentication/recovery relations):
 
 1. `app_user`
-2. `project`
-3. `project_member`
-4. `ai_interaction`
-5. `decision`
-6. `alternative`
-7. `evidence`
-8. `git_commit`
-9. `code_change`
+2. `oauth_account`
+3. `password_reset_token`
+4. `project`
+5. `project_member`
+6. `ai_interaction`
+7. `decision`
+8. `alternative`
+9. `evidence`
+10. `git_commit`
+11. `code_change`
 
 ## 2. First Normal Form (1NF)
 
@@ -55,12 +57,27 @@ This separation reduces insertion, update, and deletion anomalies.
 - Composite foreign keys enforce same-project integrity for linked records where defined by the schema.
 - Check constraints restrict valid values, including decision status, provenance origin, confidence, and line counts.
 - Nullable provenance links allow a code change to exist when its originating interaction, decision, or commit is unknown.
-- Referential integrity rules help preserve historical provenance rather than silently deleting linked records.
+- Referential integrity rules (`ON DELETE RESTRICT`) preserve historical provenance rather than silently deleting linked records.
+- `password_reset_token` stores only 64-character SHA-256 hashes (`length(token_hash) = 64`), enforces uniqueness via `uq_password_reset_token_hash`, and enforces single-use via `used_at`.
 
-## 6. Provenance principle
+## 6. Views, stored functions, and indexes
+
+- **Views:**
+  - `active_decisions` — filters `decision` where `status = 'active'`.
+  - `changes_missing_provenance` — filters `code_change` where `interaction_id IS NULL AND decision_id IS NULL` (completely unlinked changes).
+- **Stored Function:**
+  - `get_project_provenance_summary(p_project_id uuid)` — returns `total_changes`, `ai_exact_changes`, `ai_inferred_changes`, `human_changes`, `missing_provenance` (`interaction_id IS NULL OR decision_id IS NULL`), `completely_unlinked` (`interaction_id IS NULL AND decision_id IS NULL`), and `uncommitted_changes` (`commit_id IS NULL`).
+- **Key Indexes:**
+  - `idx_code_change_decision_id` on `code_change(decision_id)`
+  - Partial index `idx_code_change_missing_provenance` on `code_change(project_id, changed_at DESC) WHERE interaction_id IS NULL AND decision_id IS NULL`
+  - `idx_oauth_account_user_id` on `oauth_account(user_id)`
+  - `idx_password_reset_token_user_id` and `idx_password_reset_token_expires_at` on `password_reset_token`
+- **Current Alembic Head:** `d1e4b7a2c9f0`
+
+## 7. Provenance principle
 
 Missing provenance must remain explicitly unknown. The system must not invent an AI interaction, engineering decision, or rationale merely because a code change occurred near an AI interaction in time.
 
-## 7. Maintenance note
+## 8. Maintenance note
 
 Keep this document synchronized with `app/models/entities.py` and the applied Alembic migrations whenever the database schema changes.

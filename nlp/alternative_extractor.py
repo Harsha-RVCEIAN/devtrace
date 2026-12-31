@@ -65,6 +65,14 @@ INTRO_WORDS = re.compile(
     re.IGNORECASE,
 )
 
+# Headings ending with ':' that are status/checklist/file headers, NOT option menus.
+NON_OPTION_INTRO = re.compile(
+    r"\b(?:what's left|files?|changes?|next|steps?|tests?|summary|features?|"
+    r"endpoints?|routes?|bugs?|notes?|cleanup|status|migrations?|left in)\b|"
+    r"\.[a-z]{1,4}\b",
+    re.IGNORECASE,
+)
+
 # Declarative statements listing options: "options are A, B and C", "between A and B"
 STATEMENT_LIST_PATTERNS = [
     re.compile(
@@ -121,7 +129,9 @@ def find_option_sets(sentences: list[Sentence]) -> list[OptionSet]:
         if s.is_bullet:
             if bullet_intro_sentence is None and i > 0:
                 prev = sentences[i - 1]
-                if INTRO_WORDS.search(prev.text) or prev.text.strip().endswith(":"):
+                if INTRO_WORDS.search(prev.text) or (
+                    prev.text.strip().endswith(":") and not NON_OPTION_INTRO.search(prev.text)
+                ):
                     bullet_intro_sentence = prev
             if bullet_intro_sentence is not None:
                 bullet_buffer.append(s)
@@ -189,13 +199,13 @@ def _split_question_options(text: str) -> list[str]:
 
 REJECTED_PATTERNS = [
     re.compile(
-        r"\b(?:instead of|rather than|not using|ruled out|rejected|ditch|avoid)\s+([A-Za-z0-9_\-\.\s,]+?)"
-        r"(?:\s+(?:because|since|as|so|due to|in order to|to|for|with|given)|[.;?!]|$)",
+        r"\b(?:instead of|rather than|not using|ruled out|rejected|ditch|avoids?)\s+([A-Za-z0-9_\-\.\s,]+?)"
+        r"(?:\s+(?:because|since|as|so|due to|in order to|to|for|with|given)|[.;?!)]|$)",
         re.IGNORECASE,
     ),
     re.compile(
         r"\b(?:chose|decided on|selected|went with)\s+[^,.;]+\s+over\s+([A-Za-z0-9_\-\.\s,]+?)"
-        r"(?:\s+(?:because|since|as|so|due to|in order to|to|for|with|given)|[.;?!]|$)",
+        r"(?:\s+(?:because|since|as|so|due to|in order to|to|for|with|given)|[.;?!)]|$)",
         re.IGNORECASE,
     ),
     re.compile(r"([A-Za-z0-9_\-\.\s]{2,30})\s+(?:was ruled out|is overkill|was rejected)\b", re.IGNORECASE),

@@ -4,7 +4,7 @@
  * REST API Client for DevTrace backend using HTTP-only session cookies.
  */
 
-export const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8000";
+export const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8001";
 
 async function apiFetch(path, options = {}) {
   const res = await fetch(`${API_BASE}${path}`, {
@@ -192,4 +192,18 @@ export async function fetchTimeline(projectId, { limit = 100 } = {}) {
 
 export async function fetchDecisions(projectId) {
   return apiFetch(`/projects/${projectId}/decisions`);
+}
+
+export async function ingestTranscript(payload) {
+  return apiFetch("/interactions/ingest", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function ingestTranscriptBatch(payload) {
+  return apiFetch("/interactions/ingest-batch", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }

@@ -71,6 +71,8 @@ def extract_decisions(
         ollama_url=settings.ollama_url,
         model=settings.nlp_llm_model,
         timeout_seconds=settings.nlp_llm_timeout_seconds,
+        api_url=settings.llm_api_url,
+        api_key=settings.llm_api_key.get_secret_value(),
     )
 
     if engine == "llm":
@@ -101,7 +103,7 @@ def extract_decisions(
             warnings=[],
         )
     except LLMUnavailable as exc:
-        logger.warning("Local LLM unavailable in auto mode: %s. Falling back to rule engine.", exc)
+        logger.warning("LLM unavailable in auto mode: %s. Falling back to rule engine.", exc)
         candidates = rule_eng.extract(
             sentences,
             project_id=project_id,
@@ -111,5 +113,5 @@ def extract_decisions(
             candidates=candidates,
             engine_used="rules",
             sentences=sentences,
-            warnings=[f"Local LLM unavailable ({exc}); fell back to deterministic rule engine."],
+            warnings=[f"LLM unavailable ({exc}); fell back to deterministic rule engine."],
         )

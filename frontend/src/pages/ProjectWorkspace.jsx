@@ -1,8 +1,10 @@
 /**
  * frontend/src/pages/ProjectWorkspace.jsx
  *
- * Live Project Workspace — opens when a user selects a project.
- * Coordinates GitHub auto-sync, full paginated data loading, and workspace tabs.
+ * Live Project Workspace — coordinates GitHub auto-sync, full paginated data
+ * loading, Overview, Architecture Map (React Flow), Provenance Inspector
+ * (slide-in drawer), Decision Graph & Timeline (SVG), Review Queue, and
+ * batch AI chat import modal.
  */
 
 import React, { useEffect, useRef, useState } from "react";
@@ -14,10 +16,12 @@ import {
   syncGitHubProject,
 } from "../api/client";
 import { WorkspaceHeader } from "../components/workspace/WorkspaceHeader";
+import { ProvenanceGraph } from "../components/workspace/ProvenanceGraph";
 import { ProvenanceInspector } from "../components/workspace/ProvenanceInspector";
 import { DecisionGraphView } from "../components/workspace/DecisionGraphView";
 import { ReviewQueue } from "../components/workspace/ReviewQueue";
 import { ProjectTimeline } from "../components/workspace/ProjectTimeline";
+import { ImportChatsModal } from "../components/workspace/ImportChatsModal";
 import { fmtDate } from "../components/workspace/shared";
 
 const PAGE_SIZE = 100;
@@ -96,7 +100,6 @@ function OverviewSection({
 }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
-      {/* 5 Summary Metrics */}
       <div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: "12px" }}>
           {metrics.map((m) => (
@@ -141,7 +144,6 @@ function OverviewSection({
         )}
       </div>
 
-      {/* Project Identity */}
       <section
         style={{
           background: "var(--bg-surface)",
@@ -185,7 +187,6 @@ function OverviewSection({
         </div>
       </section>
 
-      {/* Project Timeline */}
       <section
         style={{
           background: "var(--bg-surface)",
@@ -210,6 +211,7 @@ function OverviewSection({
 
 export function ProjectWorkspace({ project, currentUser, onBack }) {
   const [activeTab, setActiveTab] = useState("overview");
+  const [showImportModal, setShowImportModal] = useState(false);
 
   const [commits, setCommits] = useState([]);
   const [commitsLoading, setCommitsLoading] = useState(true);
@@ -232,7 +234,6 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
   const [syncStatus, setSyncStatus] = useState(null);
   const [syncMsg, setSyncMsg] = useState(null);
 
-  // Track the project ID that completed auto-sync in this mount; only set on success
   const syncedProjectRef = useRef(null);
   const activeProjectRef = useRef(project?.project_id || null);
   const manualSyncAbortRef = useRef(null);
@@ -250,6 +251,26 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
 
   const hasGitHub = Boolean(currentUser?.linked_providers?.includes("github"));
   const canSync = hasGitHub && Boolean(project?.repository_url);
+
+  const refreshWorkspaceData = async (projectId, isStale) => {
+    const [c, ch, d, tl] = await Promise.allSettled([
+      fetchAllPages(({ limit, offset }) => fetchCommits(projectId, { limit, offset }), "commit_id", isStale),
+      fetchAllPages(({ limit, offset }) => fetchCodeChanges(projectId, { limit, offset }), "change_id", isStale),
+      fetchDecisions(projectId),
+      fetchTimeline(projectId, { limit: 100 }),
+    ]);
+    if (isStale()) return;
+    if (c.status === "fulfilled") {
+      setCommits(c.value.items);
+      setCommitsPartialError(c.value.partialError);
+    }
+    if (ch.status === "fulfilled") {
+      setCodeChanges(ch.value.items);
+      setChangesPartialError(ch.value.partialError);
+    }
+    if (d.status === "fulfilled") setDecisions(d.value);
+    if (tl.status === "fulfilled") setTimeline(tl.value);
+  };
 
   // Load persisted project data independently with full pagination
   useEffect(() => {
@@ -275,16 +296,8 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
       setTimelineError(null);
 
       const [commitsRes, changesRes, decisionsRes, timelineRes] = await Promise.allSettled([
-        fetchAllPages(
-          ({ limit, offset }) => fetchCommits(projectId, { limit, offset }),
-          "commit_id",
-          isCancelled
-        ),
-        fetchAllPages(
-          ({ limit, offset }) => fetchCodeChanges(projectId, { limit, offset }),
-          "change_id",
-          isCancelled
-        ),
+        fetchAllPages(({ limit, offset }) => fetchCommits(projectId, { limit, offset }), "commit_id", isCancelled),
+        fetchAllPages(({ limit, offset }) => fetchCodeChanges(projectId, { limit, offset }), "change_id", isCancelled),
         fetchDecisions(projectId),
         fetchTimeline(projectId, { limit: 100 }),
       ]);
@@ -353,31 +366,7 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
         setSyncMsg(
           `Synced ${res.synced_commits} new (${res.skipped_commits} skipped), ${res.total_changes} file change(s)`
         );
-
-        Promise.allSettled([
-          fetchAllPages(
-            ({ limit, offset }) => fetchCommits(projectId, { limit, offset }),
-            "commit_id",
-            isCancelled
-          ),
-          fetchAllPages(
-            ({ limit, offset }) => fetchCodeChanges(projectId, { limit, offset }),
-            "change_id",
-            isCancelled
-          ),
-          fetchTimeline(projectId, { limit: 100 }),
-        ]).then(([c, ch, tl]) => {
-          if (cancelled) return;
-          if (c.status === "fulfilled") {
-            setCommits(c.value.items);
-            setCommitsPartialError(c.value.partialError);
-          }
-          if (ch.status === "fulfilled") {
-            setCodeChanges(ch.value.items);
-            setChangesPartialError(ch.value.partialError);
-          }
-          if (tl.status === "fulfilled") setTimeline(tl.value);
-        });
+        refreshWorkspaceData(projectId, isCancelled);
       })
       .catch((err) => {
         if (cancelled || err?.name === "AbortError") return;
@@ -411,34 +400,22 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
       setSyncMsg(
         `Synced ${res.synced_commits} new (${res.skipped_commits} skipped), ${res.total_changes} file change(s)`
       );
-      const [c, ch, tl] = await Promise.allSettled([
-        fetchAllPages(
-          ({ limit, offset }) => fetchCommits(projectId, { limit, offset }),
-          "commit_id",
-          isStale
-        ),
-        fetchAllPages(
-          ({ limit, offset }) => fetchCodeChanges(projectId, { limit, offset }),
-          "change_id",
-          isStale
-        ),
-        fetchTimeline(projectId, { limit: 100 }),
-      ]);
-      if (isStale()) return;
-      if (c.status === "fulfilled") {
-        setCommits(c.value.items);
-        setCommitsPartialError(c.value.partialError);
-      }
-      if (ch.status === "fulfilled") {
-        setCodeChanges(ch.value.items);
-        setChangesPartialError(ch.value.partialError);
-      }
-      if (tl.status === "fulfilled") setTimeline(tl.value);
+      await refreshWorkspaceData(projectId, isStale);
     } catch (err) {
       if (isStale() || err?.name === "AbortError") return;
       setSyncStatus("error");
       setSyncMsg(err.message || "Synchronization failed.");
     }
+  };
+
+  const handleBatchIngested = (res) => {
+    const projectId = project?.project_id;
+    if (!projectId) return;
+    setSyncStatus("done");
+    setSyncMsg(
+      `Imported ${res.total_interactions} chat(s), ${res.total_decisions} decision(s), linked ${res.total_linked_changes} file(s)`
+    );
+    refreshWorkspaceData(projectId, () => activeProjectRef.current !== projectId);
   };
 
   const handleDecisionUpdated = (updated) => {
@@ -487,7 +464,6 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
     );
   }
 
-  // Exact 5 required metrics calculated from loaded API data
   const aiAttributed = codeChanges.filter(
     (c) => c.origin === "ai_exact" || c.origin === "ai_inferred"
   ).length;
@@ -522,6 +498,7 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
         syncStatus={syncStatus}
         syncMsg={syncMsg}
         onSync={handleManualSync}
+        onOpenImportChats={() => setShowImportModal(true)}
         onBack={onBack}
         metrics={metrics}
         activeTab={activeTab}
@@ -554,6 +531,15 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
             timelineLoading={timelineLoading}
             timelineError={timelineError}
             partialWarning={partialWarning}
+          />
+        )}
+        {activeTab === "arch" && (
+          <ProvenanceGraph
+            key={project.project_id}
+            commits={commits}
+            codeChanges={codeChanges}
+            decisions={decisions}
+            onChangeLinked={handleChangeLinked}
           />
         )}
         {activeTab === "provenance" && (
@@ -590,6 +576,14 @@ export function ProjectWorkspace({ project, currentUser, onBack }) {
           />
         )}
       </main>
+
+      {showImportModal && (
+        <ImportChatsModal
+          projectId={project.project_id}
+          onClose={() => setShowImportModal(false)}
+          onIngested={handleBatchIngested}
+        />
+      )}
     </div>
   );
 }

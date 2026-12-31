@@ -19,7 +19,7 @@ Alembic remains responsible for creating and updating the database schema.
 from collections.abc import Generator
 
 from sqlalchemy import URL, create_engine, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 # Reuse the validated configuration defined by the application.
@@ -28,17 +28,48 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import settings
 
 
-# Build the PostgreSQL connection URL from individual components instead of
-# concatenating a string. URL.create() safely handles special characters in
-# usernames and passwords.
-DATABASE_URL = URL.create(
-    drivername="postgresql+psycopg",
-    username=settings.db_user,
-    password=settings.db_password.get_secret_value(),
-    host=settings.db_host,
-    port=settings.db_port,
-    database=settings.db_name,
-)
+def build_database_url() -> URL:
+    """
+    Build the SQLAlchemy PostgreSQL URL from DATABASE_URL (if set) or DB_* fields.
+
+    Automatically:
+    - Normalizes postgres:// / postgresql:// URIs to postgresql+psycopg://
+    - Adds sslmode=require for Supabase hosts when sslmode is not already set
+    """
+    raw_url = settings.database_url.get_secret_value().strip()
+    if raw_url:
+        if raw_url.startswith("postgres://"):
+            raw_url = "postgresql+psycopg://" + raw_url[len("postgres://") :]
+        elif raw_url.startswith("postgresql://"):
+            raw_url = "postgresql+psycopg://" + raw_url[len("postgresql://") :]
+        url = make_url(raw_url)
+    else:
+        url = URL.create(
+            drivername="postgresql+psycopg",
+            username=settings.db_user,
+            password=settings.db_password.get_secret_value(),
+            host=settings.db_host,
+            port=settings.db_port,
+            database=settings.db_name,
+        )
+
+    query = dict(url.query)
+    sslmode = settings.db_sslmode.strip()
+    host = (url.host or "").lower()
+    if sslmode and "sslmode" not in query:
+        query["sslmode"] = sslmode
+    elif (host.endswith(".supabase.co") or host.endswith(".supabase.com")) and "sslmode" not in query:
+        query["sslmode"] = "require"
+
+    return url.set(query=query)
+
+
+DATABASE_URL = build_database_url()
+
+_connect_args: dict[str, object] = {}
+if DATABASE_URL.port == 6543:
+    # Supabase Transaction Pooler (PgBouncer) requires disabling psycopg prepared statements.
+    _connect_args["prepare_threshold"] = None
 
 
 # Create the SQLAlchemy engine.
@@ -59,6 +90,7 @@ engine: Engine = create_engine(
     pool_size=5,
     max_overflow=10,
     pool_timeout=30,
+    connect_args=_connect_args,
 )
 
 

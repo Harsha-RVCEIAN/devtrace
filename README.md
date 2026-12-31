@@ -619,81 +619,118 @@ intelligent-software-development-provenance/
 └── README.md
 ```
 
-## Development Setup
-
-Commands must be adjusted to the actual repository and dependency files.
+## Development Setup (Windows, macOS & Linux)
 
 ### Prerequisites
 
--   Python compatible with the backend dependencies.
--   Node.js compatible with the frontend.
--   PostgreSQL and Git.
--   Local NLP model files if semantic extraction is enabled.
+- **Python 3.11+** (recommended `3.12`)
+- **Node.js 18+** & **npm**
+- **Git**
+- **PostgreSQL 16** (either a shared cloud DB like Supabase `Session pooler` URI on port `5432`, or local PostgreSQL)
+- Optional: a free **Groq API key** (`console.groq.com`) or local **Ollama** for LLM-backed extraction (`Rules` mode works offline with zero API keys)
 
-### Create the database
+---
 
-``` sql
-CREATE DATABASE provenance_db;
-CREATE USER provenance_app WITH PASSWORD 'replace-with-a-local-secret';
-GRANT CONNECT ON DATABASE provenance_db TO provenance_app;
+### 1. Clone & Configure `.env`
+
+Copy `.env.example` to `.env` in the repository root and fill in the shared project values (never commit `.env` to Git):
+
+**Windows (PowerShell):**
+```powershell
+Copy-Item .env.example .env
 ```
 
-After connecting to `provenance_db`, grant the required schema/table
-privileges and apply the project's migrations. Do not commit real
-passwords.
-
-### Environment configuration
-
-Create a local `.env` from `.env.example`, for example:
-
-``` dotenv
-DATABASE_URL=postgresql://provenance_app:replace-me@localhost:5432/provenance_db
-APP_ENV=development
+**macOS / Linux:**
+```bash
+cp .env.example .env
 ```
 
-Keep `.env` out of version control.
+Key settings in `.env`:
+- **Database:** Set `DATABASE_URL` (e.g. Supabase Session Pooler URI `postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres`, `DB_SSLMODE=require`) **or** local `DB_HOST` / `DB_PORT` / `DB_NAME` / `DB_USER` / `DB_PASSWORD`.
+- **Auth & OAuth:** `AUTH_SECRET_KEY`, `FRONTEND_URL=http://localhost:5173`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` (optional `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`).
+- **NLP Engine & Your Own API Key:**
+  ```dotenv
+  NLP_ENGINE=auto
+  LLM_API_URL=https://api.groq.com/openai/v1
+  LLM_API_KEY=gsk_your_own_groq_api_key_here
+  NLP_LLM_MODEL=openai/gpt-oss-120b
+  ```
+  *(You can swap in your own Groq API key or any OpenAI-compatible endpoint such as OpenAI/Gemini/xAI, or leave `LLM_API_KEY=` blank to use local Ollama or deterministic `Rules`.)*
 
-### Backend
+---
 
-Create and activate a Python virtual environment, then install the
-dependencies declared by the repository:
+### 2. Backend Setup & Run
 
-``` bash
+#### Windows (PowerShell)
+```powershell
 python -m venv .venv
-pip install -r requirements.txt
+.\.venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+alembic upgrade head
+uvicorn app.main:app --reload --port 8001
 ```
+*(If PowerShell blocks script execution, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, or invoke `.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8001` directly without activating.)*
 
-This assumes `requirements.txt` exists. If the project uses another
-dependency manager, use its manifest/lockfile.
-
-A typical FastAPI development command, if the entry point is
-`app.main:app`, is:
-
-``` bash
-uvicorn app.main:app --reload
+#### macOS / Linux (or `uv`)
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+alembic upgrade head
+uvicorn app.main:app --reload --port 8001
 ```
+Verify the backend is healthy at `http://localhost:8001/health`.
 
-Use the actual module path from the implementation.
+---
 
-### Frontend
+### 3. Frontend Setup & Run
 
-From the frontend directory, install dependencies and run the project's
-development script, commonly:
-
-``` bash
+Open a second terminal:
+```bash
+cd frontend
 npm install
 npm run dev
 ```
+Open **`http://localhost:5173`** in your browser *(use `localhost`, not `127.0.0.1`, so session cookies match the OAuth callback host)*.
 
-### Integration and smoke test
+---
 
-Configure the selected editor adapter, Git collector, and local NLP
-model as applicable. Then: 1. Create a test project and add a member. 2.
-Ingest a sample interaction. 3. Extract and review a decision candidate.
-4. Approve it and add an alternative/evidence record. 5. Ingest a commit
-and code-change record. 6. Run a provenance query. 7. Confirm
-unauthorized membership references are rejected and optional provenance
-links can remain null.
+### 4. How to Test DevTrace
+
+#### A. Quick Demo Using Auto-Seeded `CampusCart (Test)`
+1. Sign in with **GitHub** (or register with Email/Password). Any brand-new user account automatically gets a **`CampusCart (Test)`** project seeded with 4 realistic commits and 5 unlinked files (`app/auth/session_store.py`, `app/auth/jwt_middleware.py`, `app/db/order_models.py`, `app/api/listings.py`, `README.md`).
+2. Open **`CampusCart (Test)`** → click **Import AI Chats** → select **`scripts/campuscart_demo_chat.md`**.
+3. Choose **`Rules`** (instant offline) or **`LLM (Groq / Ollama)`** / **`Auto`** (uses `LLM_API_KEY` from your `.env`), then click **Upload & Update Graph**.
+4. Verify:
+   - **3 decisions** appear (`Adopt Redis Server Sessions`, `Adopt PostgreSQL`, `Adopt Cursor-Based Pagination`) with `EXPLICIT` rationale and `rejected` alternatives.
+   - The 4 code files auto-link to their matching decisions (`ai_inferred`), while `README.md` (the debugging turn) stays unlinked (`human`).
+
+#### B. Test on Your Own GitHub Repositories & Own AI Chats
+1. On the **Projects** page, click **Import** next to any owned/collaborator repository (or paste any public GitHub URL) to pull commits and file diffs.
+2. Open the project → **Import AI Chats** → upload an exported `.md` chat, ChatGPT `conversations.json`, or Antigravity `transcript.jsonl` / `transcript_full.jsonl`.
+3. Inspect extracted decisions, evidence turn quotes, and linked files on the **Provenance Graph**, **Decisions**, and **Timeline** tabs.
+
+#### C. Controlled MCP Server (IDE Integration)
+Register DevTrace as an MCP server in your IDE (point `command` to `.\.venv\Scripts\python.exe` on Windows or `.venv/bin/python` on macOS/Linux):
+```json
+{
+  "mcpServers": {
+    "devtrace": {
+      "command": ".venv\\Scripts\\python.exe",
+      "args": ["-m", "integrations.mcp.server"],
+      "env": {
+        "DEVTRACE_USER_EMAIL": "your-email@example.com",
+        "DEVTRACE_PROJECT_NAME": "CampusCart (Test)"
+      }
+    }
+  }
+}
+```
+
+#### D. Automated Test Suite
+```bash
+pytest -v tests/unit
+```
 
 ## Suggested API Responsibilities
 

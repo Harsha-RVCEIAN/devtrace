@@ -24,7 +24,7 @@ from pathlib import Path
 # Field defines validation rules, defaults, and environment-variable aliases.
 # SecretStr protects sensitive values, such as passwords, from being exposed
 # accidentally when the value is displayed or logged.
-from pydantic import Field, SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator
 
 # BaseSettings loads and validates configuration from environment variables
 # and .env files. SettingsConfigDict specifies how that loading is performed.
@@ -86,6 +86,17 @@ class Settings(BaseSettings):
             return value.strip().lower() in ("true", "1", "yes", "on", "t")
         return bool(value)
 
+    # Optional full PostgreSQL connection URI (used by cloud hosts like Supabase).
+    # When set, overrides individual DB_HOST / DB_PORT / DB_NAME / DB_USER / DB_PASSWORD fields.
+    database_url: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias="DATABASE_URL",
+    )
+    db_sslmode: str = Field(
+        default="",
+        validation_alias="DB_SSLMODE",
+    )
+
     # Database server hostname. "localhost" is suitable when PostgreSQL
     # is exposed on the same machine as the backend.
     db_host: str = Field(
@@ -141,12 +152,22 @@ class Settings(BaseSettings):
     )
     nlp_llm_model: str = Field(
         default="llama3:latest",
-        validation_alias="NLP_LLM_MODEL",
+        validation_alias=AliasChoices("NLP_LLM_MODEL", "LLM_MODEL", "OLLAMA_MODEL"),
     )
     nlp_llm_timeout_seconds: int = Field(
         default=120,
         ge=1,
         validation_alias="NLP_LLM_TIMEOUT_SECONDS",
+    )
+    # Optional OpenAI-compatible cloud LLM API (Groq, Grok, Gemini OpenAI endpoint, OpenAI).
+    # When llm_api_key is set, LLMEngine uses llm_api_url/chat/completions instead of Ollama.
+    llm_api_url: str = Field(
+        default="https://api.groq.com/openai/v1",
+        validation_alias="LLM_API_URL",
+    )
+    llm_api_key: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias="LLM_API_KEY",
     )
 
     # Authentication & OAuth settings

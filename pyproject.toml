@@ -7,6 +7,8 @@ dependencies = [
     "alembic-utils>=0.8.8",
     "cryptography>=50.0.2",
     "fastapi>=0.148.0",
+    "httpx>=0.28.1",
+    "mcp>=2.3.0",
     "psycopg[binary]>=3.3.6",
     "pydantic>=2.14.1",
     "pydantic-settings>=2.16.2",
@@ -17,7 +19,6 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "httpx>=0.28.1",
     "matplotlib>=3.11.2",
     "pillow>=13.0.0",
     "pytest>=9.1.1",

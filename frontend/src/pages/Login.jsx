@@ -19,7 +19,7 @@ function GoogleIcon() {
   );
 }
 
-export function Login({ onAuthSuccess, onOpenNlpOffline, onForgotPassword }) {
+export function Login({ onAuthSuccess, onForgotPassword }) {
   const [showEmailForm, setShowEmailForm] = useState(false);
   const [isRegister, setIsRegister] = useState(false);
   const [name, setName] = useState("");
@@ -348,24 +348,6 @@ export function Login({ onAuthSuccess, onOpenNlpOffline, onForgotPassword }) {
           </form>
         )}
       </div>
-
-      {onOpenNlpOffline && (
-        <button
-          type="button"
-          onClick={onOpenNlpOffline}
-          style={{
-            marginTop: "18px",
-            background: "transparent",
-            border: "none",
-            color: "var(--text-muted)",
-            fontSize: "12px",
-            cursor: "pointer",
-            textDecoration: "underline",
-          }}
-        >
-          Test NLP Studio without signing in
-        </button>
-      )}
     </div>
   );
 }
